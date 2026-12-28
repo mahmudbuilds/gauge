@@ -11,6 +11,7 @@ pub mod model;
 pub mod scanner;
 pub mod state;
 pub mod storage;
+pub mod wfp;
 
 pub use meter::{MeterSample, NetworkMeter};
 pub use model::{
@@ -19,3 +20,4 @@ pub use model::{
 };
 pub use state::GaugeEngine;
 pub use storage::GaugeStore;
+pub use wfp::{FirewallBackendStatus, FirewallPolicyPlan, WfpController, WfpSyncReport};
