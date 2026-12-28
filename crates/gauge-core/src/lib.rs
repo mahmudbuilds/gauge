@@ -21,9 +21,10 @@ pub use icons::{IconCache, extract_icon_data_url};
 pub use meter::{MeterSample, NetworkMeter};
 pub use model::{
     ActivityEntry, ActivityKind, AppEntry, DailyUsagePoint, DataBudgetConfig, EngineStage,
-    FirewallMode, MeteringStatus, RuleAction, SystemOverview, TrafficTick,
+    FirewallMode, MeteringStatus, PendingAppPrompt, RuleAction, SystemOverview, TrafficTick,
 };
 pub use presets::{DataSaverPreset, PresetApplyResult};
+pub use scanner::{ProcessScanner, ScannedApp};
 pub use state::GaugeEngine;
 pub use storage::GaugeStore;
 pub use wfp::{FirewallBackendStatus, FirewallPolicyPlan, WfpController, WfpSyncReport};

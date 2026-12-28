@@ -6,7 +6,7 @@ use chrono::NaiveDate;
 use crate::backup::{BACKUP_FORMAT_VERSION, BackupAppRule, GaugeConfigBackup, ImportSummary};
 use crate::model::{
     ActivityEntry, ActivityKind, AppEntry, DailyUsagePoint, DataBudgetConfig, EngineStage,
-    FirewallMode, MeteringStatus, RuleAction, SystemOverview, TrafficTick,
+    FirewallMode, MeteringStatus, PendingAppPrompt, RuleAction, SystemOverview, TrafficTick,
 };
 use crate::presets::{
     BUILTIN_PRESETS, DataSaverPreset, PresetApplyResult, find_preset, matches_preset,
@@ -29,12 +29,16 @@ const MAX_ACTIVITY_LOG: usize = 100;
 pub struct GaugeEngine {
     firewall_enabled: bool,
     firewall_mode: FirewallMode,
+    prompt_new_apps: bool,
     engine_stage: EngineStage,
     metering_status: MeteringStatus,
     metering_note: String,
     discovered_apps: HashMap<String, ScannedApp>,
     rules: HashMap<String, RuleAction>,
     caps_mb: HashMap<String, u64>,
+    pending_prompts: HashMap<String, PendingAppPrompt>,
+    newly_queued_prompts: Vec<PendingAppPrompt>,
+    dismissed_prompts: HashSet<String>,
     today_usage: HashMap<String, (u64, u64)>,
     live_rates: HashMap<String, (u64, u64)>,
     system_fallback_rates: (u64, u64),
@@ -87,12 +91,16 @@ impl GaugeEngine {
         Self {
             firewall_enabled: true,
             firewall_mode: FirewallMode::AllowByDefault,
+            prompt_new_apps: false,
             engine_stage: EngineStage::Preview,
             metering_status: MeteringStatus::Idle,
             metering_note: "Waiting for network meter".to_string(),
             discovered_apps: HashMap::new(),
             rules: HashMap::new(),
             caps_mb: HashMap::new(),
+            pending_prompts: HashMap::new(),
+            newly_queued_prompts: Vec::new(),
+            dismissed_prompts: HashSet::new(),
             today_usage: HashMap::new(),
             live_rates: HashMap::new(),
             system_fallback_rates: (0, 0),
@@ -125,6 +133,7 @@ impl GaugeEngine {
         let mut engine = Self::new_empty();
         engine.firewall_enabled = settings.firewall_enabled;
         engine.firewall_mode = settings.firewall_mode;
+        engine.prompt_new_apps = settings.prompt_new_apps;
         engine.budget = settings.budget;
         engine.current_date = today;
         engine.today_usage = today_usage;
@@ -272,6 +281,12 @@ impl GaugeEngine {
     /// and today's usage remain visible even after an app closes.
     pub fn refresh_processes(&mut self) -> usize {
         let live = scan_running_apps();
+        self.merge_scanned_processes(live)
+    }
+
+    /// Merges an already-scanned process map into the engine without running `sysinfo`
+    /// under `GaugeEngine`'s mutex (keeps background refreshes zero-lag for UI clicks).
+    pub fn merge_scanned_processes(&mut self, live: HashMap<String, ScannedApp>) -> usize {
         let running_count = live.len();
 
         for app in self.discovered_apps.values_mut() {
@@ -363,6 +378,31 @@ impl GaugeEngine {
             self.live_rates.insert(id.clone(), (down_bps, up_bps));
 
             db_batch.push((id.clone(), down_delta, up_delta));
+
+            // Queue an interactive "New app wants internet" prompt when prompting is enabled
+            // (or in strict BlockByDefault mode) and this executable has no explicit rule yet.
+            let should_prompt =
+                self.prompt_new_apps || matches!(self.firewall_mode, FirewallMode::BlockByDefault);
+            if should_prompt
+                && !self.rules.contains_key(&id)
+                && !self.dismissed_prompts.contains(&id)
+            {
+                let delta_total = down_delta.saturating_add(up_delta);
+                if let Some(existing) = self.pending_prompts.get_mut(&id) {
+                    existing.bytes_observed = existing.bytes_observed.saturating_add(delta_total);
+                } else if let Some(app) = self.discovered_apps.get(&id) {
+                    let prompt = PendingAppPrompt {
+                        app_id: app.id.clone(),
+                        name: app.name.clone(),
+                        exe_name: app.exe_name.clone(),
+                        exe_path: app.exe_path.clone(),
+                        first_seen_ms: now_ms(),
+                        bytes_observed: delta_total,
+                    };
+                    self.pending_prompts.insert(id.clone(), prompt.clone());
+                    self.newly_queued_prompts.push(prompt);
+                }
+            }
 
             if let Some(&cap_mb) = self.caps_mb.get(&id) {
                 let used_bytes = entry.0 + entry.1;
@@ -566,6 +606,7 @@ impl GaugeEngine {
         SystemOverview {
             firewall_enabled: self.firewall_enabled,
             firewall_mode: self.firewall_mode,
+            prompt_new_apps: self.prompt_new_apps,
             engine_stage: self.engine_stage,
             firewall_note: self.wfp.note().to_string(),
             active_wfp_filters: self.wfp.active_filter_count(),
@@ -601,6 +642,7 @@ impl GaugeEngine {
             self.rules.remove(&key);
         } else {
             self.rules.insert(key.clone(), action);
+            self.pending_prompts.remove(&key);
         }
 
         if let Some(store) = self.store.as_ref() {
@@ -686,6 +728,50 @@ impl GaugeEngine {
         };
         self.record_activity("Firewall", detail, ActivityKind::ModeChange);
         self.overview()
+    }
+
+    /// Enables or disables interactive "New app wants internet" prompts.
+    pub fn set_prompt_new_apps(&mut self, enabled: bool) -> SystemOverview {
+        self.prompt_new_apps = enabled;
+        self.persist_settings();
+        let detail = if enabled {
+            "Interactive new-app internet prompts enabled"
+        } else {
+            "Interactive new-app internet prompts disabled"
+        };
+        self.record_activity("Prompts", detail, ActivityKind::ModeChange);
+        self.overview()
+    }
+
+    /// Returns all unresolved "New app wants internet" prompts, newest first.
+    pub fn list_pending_prompts(&self) -> Vec<PendingAppPrompt> {
+        let mut prompts: Vec<PendingAppPrompt> = self.pending_prompts.values().cloned().collect();
+        prompts.sort_by(|a, b| b.first_seen_ms.cmp(&a.first_seen_ms));
+        prompts
+    }
+
+    /// Drains newly queued prompts created since the last call (used by Tauri to emit `gauge:new-app`).
+    pub fn take_new_prompts(&mut self) -> Vec<PendingAppPrompt> {
+        std::mem::take(&mut self.newly_queued_prompts)
+    }
+
+    /// Resolves a pending new-app prompt by applying `Allow`, `Block`, or dismissing (`Inherit`).
+    pub fn resolve_app_prompt(
+        &mut self,
+        app_id: &str,
+        action: RuleAction,
+    ) -> Result<AppEntry, String> {
+        let key = normalize_exe_id(app_id);
+        self.pending_prompts.remove(&key);
+        if action == RuleAction::Inherit {
+            self.dismissed_prompts.insert(key.clone());
+            let app = self
+                .discovered_apps
+                .get(&key)
+                .ok_or_else(|| format!("Application not found: {app_id}"))?;
+            return Ok(self.build_app_entry(app));
+        }
+        self.set_app_rule(&key, action)
     }
 
     /// Updates global PC data consumption budgets.
@@ -953,6 +1039,7 @@ impl GaugeEngine {
         let snapshot = PersistedSettings {
             firewall_enabled: self.firewall_enabled,
             firewall_mode: self.firewall_mode,
+            prompt_new_apps: self.prompt_new_apps,
             budget: self.budget.clone(),
         };
         if let Some(store) = self.store.as_mut() {
@@ -1267,5 +1354,36 @@ mod tests {
         assert_eq!(apps.len(), 1);
         assert_eq!(apps[0].rule, RuleAction::Block);
         assert_eq!(apps[0].daily_cap_mb, Some(300));
+    }
+
+    #[test]
+    fn new_app_prompts_queue_accumulate_and_resolve_cleanly() {
+        let mut engine = GaugeEngine::new_empty();
+        let app = sample_app("Updater", r"C:\Apps\updater.exe");
+        engine.register_app_for_test(app.clone());
+        engine.set_prompt_new_apps(true);
+
+        let mut deltas = HashMap::new();
+        deltas.insert(app.id.clone(), (4096, 512));
+        engine.apply_traffic_tick(deltas, HashMap::new(), None, 1.0);
+
+        let queued = engine.take_new_prompts();
+        assert_eq!(queued.len(), 1);
+        assert_eq!(queued[0].bytes_observed, 4608);
+        assert_eq!(engine.list_pending_prompts().len(), 1);
+
+        // Second traffic tick updates bytes_observed without duplicating the prompt.
+        let mut deltas2 = HashMap::new();
+        deltas2.insert(app.id.clone(), (1000, 0));
+        engine.apply_traffic_tick(deltas2, HashMap::new(), None, 1.0);
+        assert!(engine.take_new_prompts().is_empty());
+        assert_eq!(engine.list_pending_prompts()[0].bytes_observed, 5608);
+
+        // Resolving with Block removes the prompt and blocks the app.
+        let resolved = engine
+            .resolve_app_prompt(&app.id, RuleAction::Block)
+            .expect("resolve prompt");
+        assert!(!resolved.effective_allowed);
+        assert!(engine.list_pending_prompts().is_empty());
     }
 }

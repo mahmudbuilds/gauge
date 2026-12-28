@@ -141,12 +141,26 @@ pub struct DailyUsagePoint {
     pub upload_bytes: u64,
 }
 
+/// Interactive prompt raised when an executable without an explicit rule attempts
+/// network activity while new-app prompting (or `BlockByDefault` mode) is active.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PendingAppPrompt {
+    pub app_id: String,
+    pub name: String,
+    pub exe_name: String,
+    pub exe_path: String,
+    pub first_seen_ms: u64,
+    pub bytes_observed: u64,
+}
+
 /// Top-level snapshot displayed on the Gauge dashboard and sidebar.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SystemOverview {
     pub firewall_enabled: bool,
     pub firewall_mode: FirewallMode,
+    pub prompt_new_apps: bool,
     pub engine_stage: EngineStage,
     pub firewall_note: String,
     pub active_wfp_filters: usize,

@@ -12,16 +12,44 @@ pub struct ScannedApp {
     pub process_count: usize,
 }
 
+/// Reusable OS process scanner that keeps one `sysinfo::System` buffer across ticks
+/// so background scans stay fast and can run completely outside `GaugeEngine`'s mutex.
+pub struct ProcessScanner {
+    system: System,
+}
+
+impl Default for ProcessScanner {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl ProcessScanner {
+    pub fn new() -> Self {
+        Self {
+            system: System::new(),
+        }
+    }
+
+    pub fn scan(&mut self) -> HashMap<String, ScannedApp> {
+        let refresh = ProcessRefreshKind::nothing().with_exe(UpdateKind::OnlyIfNotSet);
+        self.system
+            .refresh_processes_specifics(ProcessesToUpdate::All, true, refresh);
+        collect_grouped_apps(&self.system)
+    }
+}
+
 /// Scans currently running processes on Windows and groups them by executable path.
 ///
 /// Educational note:
 /// In Rust, returning `HashMap<String, ScannedApp>` transfers ownership of the map
 /// directly to the caller with zero garbage-collection overhead.
 pub fn scan_running_apps() -> HashMap<String, ScannedApp> {
-    let mut system = System::new();
-    let refresh = ProcessRefreshKind::nothing().with_exe(UpdateKind::OnlyIfNotSet);
-    system.refresh_processes_specifics(ProcessesToUpdate::All, true, refresh);
+    let mut scanner = ProcessScanner::new();
+    scanner.scan()
+}
 
+fn collect_grouped_apps(system: &System) -> HashMap<String, ScannedApp> {
     let mut grouped: HashMap<String, ScannedApp> = HashMap::new();
 
     for process in system.processes().values() {

@@ -19,6 +19,7 @@ use crate::scanner::ScannedApp;
 pub struct PersistedSettings {
     pub firewall_enabled: bool,
     pub firewall_mode: FirewallMode,
+    pub prompt_new_apps: bool,
     pub budget: DataBudgetConfig,
 }
 
@@ -27,6 +28,7 @@ impl Default for PersistedSettings {
         Self {
             firewall_enabled: true,
             firewall_mode: FirewallMode::AllowByDefault,
+            prompt_new_apps: false,
             budget: DataBudgetConfig::default(),
         }
     }
@@ -132,6 +134,9 @@ impl GaugeStore {
                 _ => FirewallMode::AllowByDefault,
             };
         }
+        if let Some(v) = self.get_setting("prompt_new_apps")? {
+            settings.prompt_new_apps = v == "true";
+        }
         if let Some(v) = self.get_setting("monthly_cap_gb")? {
             if let Ok(parsed) = v.parse::<f64>() {
                 settings.budget.monthly_cap_gb = parsed.max(1.0);
@@ -163,6 +168,7 @@ impl GaugeStore {
         let pairs = [
             ("firewall_enabled", settings.firewall_enabled.to_string()),
             ("firewall_mode", mode_str.to_string()),
+            ("prompt_new_apps", settings.prompt_new_apps.to_string()),
             ("monthly_cap_gb", settings.budget.monthly_cap_gb.to_string()),
             ("daily_cap_gb", settings.budget.daily_cap_gb.to_string()),
             ("warn_at_percent", settings.budget.warn_at_percent.to_string()),
@@ -516,6 +522,7 @@ mod tests {
         let custom = PersistedSettings {
             firewall_enabled: false,
             firewall_mode: FirewallMode::BlockByDefault,
+            prompt_new_apps: true,
             budget: DataBudgetConfig {
                 monthly_cap_gb: 250.0,
                 daily_cap_gb: 8.5,
