@@ -1141,6 +1141,7 @@ dependencies = [
  "png",
  "rusqlite",
  "serde",
+ "serde_json",
  "sysinfo",
  "windows 0.57.0",
 ]

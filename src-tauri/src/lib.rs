@@ -148,6 +148,9 @@ pub fn run() {
             commands::list_presets,
             commands::apply_preset,
             commands::get_app_icons,
+            commands::export_config_json,
+            commands::import_config_json,
+            commands::reveal_app_in_explorer,
             commands::relaunch_as_admin,
         ])
         .build(tauri::generate_context!())

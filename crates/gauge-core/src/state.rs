@@ -3,6 +3,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use chrono::NaiveDate;
 
+use crate::backup::{BACKUP_FORMAT_VERSION, BackupAppRule, GaugeConfigBackup, ImportSummary};
 use crate::model::{
     ActivityEntry, ActivityKind, AppEntry, DailyUsagePoint, DataBudgetConfig, EngineStage,
     FirewallMode, MeteringStatus, RuleAction, SystemOverview, TrafficTick,
@@ -725,6 +726,120 @@ impl GaugeEngine {
         self.overview()
     }
 
+    /// Exports all custom rules, per-app daily caps, firewall mode, and global budget
+    /// as a pretty-printed portable JSON string.
+    pub fn export_config_json(&self) -> Result<String, String> {
+        let mut apps: Vec<BackupAppRule> = self
+            .discovered_apps
+            .values()
+            .filter_map(|app| {
+                let rule = self
+                    .rules
+                    .get(&app.id)
+                    .copied()
+                    .unwrap_or(RuleAction::Inherit);
+                let daily_cap_mb = self.caps_mb.get(&app.id).copied();
+                if rule == RuleAction::Inherit && daily_cap_mb.is_none() {
+                    return None;
+                }
+                Some(BackupAppRule {
+                    id: app.id.clone(),
+                    name: app.name.clone(),
+                    exe_name: app.exe_name.clone(),
+                    exe_path: app.exe_path.clone(),
+                    rule,
+                    daily_cap_mb,
+                })
+            })
+            .collect();
+        apps.sort_by(|a, b| a.id.cmp(&b.id));
+
+        let backup = GaugeConfigBackup {
+            version: BACKUP_FORMAT_VERSION,
+            exported_at_ms: now_ms(),
+            firewall_mode: self.firewall_mode,
+            budget: self.budget.clone(),
+            apps,
+        };
+        backup.to_pretty_json()
+    }
+
+    /// Imports a portable Gauge JSON backup, merging rules and per-app caps, updating
+    /// firewall mode & budget, persisting to SQLite, and syncing WFP atomically.
+    pub fn import_config_json(&mut self, json: &str) -> Result<ImportSummary, String> {
+        let backup = GaugeConfigBackup::from_json(json)?;
+
+        self.firewall_mode = backup.firewall_mode;
+        let mut budget = backup.budget;
+        budget.monthly_cap_gb = budget.monthly_cap_gb.max(1.0);
+        budget.daily_cap_gb = budget.daily_cap_gb.max(0.1);
+        budget.warn_at_percent = budget.warn_at_percent.clamp(10, 100);
+        self.budget = budget;
+        self.daily_warn_fired = false;
+
+        let ts = now_ms();
+        let mut imported_rules = 0usize;
+        let mut imported_caps = 0usize;
+
+        for item in backup.apps {
+            let key = normalize_exe_id(if item.exe_path.trim().is_empty() {
+                &item.id
+            } else {
+                &item.exe_path
+            });
+            if key.is_empty() {
+                continue;
+            }
+
+            let app_entry = self
+                .discovered_apps
+                .entry(key.clone())
+                .or_insert_with(|| ScannedApp {
+                    id: key.clone(),
+                    name: if item.name.trim().is_empty() {
+                        item.exe_name.clone()
+                    } else {
+                        item.name.clone()
+                    },
+                    exe_name: item.exe_name.clone(),
+                    exe_path: item.exe_path.clone(),
+                    process_count: 0,
+                })
+                .clone();
+
+            if item.rule != RuleAction::Inherit {
+                self.rules.insert(key.clone(), item.rule);
+                imported_rules += 1;
+                if let Some(store) = self.store.as_ref() {
+                    let _ = store.save_rule(&app_entry, item.rule, ts);
+                }
+            }
+
+            if let Some(mb) = item.daily_cap_mb.filter(|&v| v > 0) {
+                self.caps_mb.insert(key.clone(), mb);
+                self.cap_warned_apps.remove(&key);
+                imported_caps += 1;
+                if let Some(store) = self.store.as_ref() {
+                    let _ = store.save_daily_cap(&app_entry, Some(mb), ts);
+                }
+            }
+        }
+
+        self.persist_settings();
+        self.sync_wfp();
+        self.record_activity(
+            "Configuration import",
+            &format!("Imported {imported_rules} rule(s) and {imported_caps} daily cap(s)"),
+            ActivityKind::System,
+        );
+
+        Ok(ImportSummary {
+            imported_rules,
+            imported_caps,
+            budget_updated: true,
+        })
+    }
+
     /// Returns `(app_id, exe_path)` pairs for the requested IDs (or all known apps when empty).
     pub fn resolve_exe_paths(&self, ids: &[String]) -> Vec<(String, String)> {
         if ids.is_empty() {
@@ -1117,5 +1232,40 @@ mod tests {
         let reverted = engine.apply_preset("cloud-sync", false).expect("revert preset");
         assert_eq!(reverted.affected_count, 1);
         assert_eq!(engine.overview().blocked_apps, 0);
+    }
+
+    #[test]
+    fn config_backup_round_trips_rules_caps_mode_and_budget() {
+        let mut source = GaugeEngine::new_empty();
+        let app = sample_app("Spotify", r"C:\Apps\spotify.exe");
+        source.register_app_for_test(app.clone());
+        source.set_app_rule(&app.id, RuleAction::Block).unwrap();
+        source.set_app_daily_cap(&app.id, Some(300)).unwrap();
+        source.set_firewall_mode(FirewallMode::BlockByDefault);
+        source.update_budget(DataBudgetConfig {
+            monthly_cap_gb: 200.0,
+            daily_cap_gb: 6.5,
+            warn_at_percent: 75,
+            auto_block_on_cap: true,
+        });
+
+        let json = source.export_config_json().expect("export json");
+
+        let mut target = GaugeEngine::new_empty();
+        let summary = target.import_config_json(&json).expect("import json");
+        assert_eq!(summary.imported_rules, 1);
+        assert_eq!(summary.imported_caps, 1);
+        assert!(summary.budget_updated);
+
+        let overview = target.overview();
+        assert_eq!(overview.firewall_mode, FirewallMode::BlockByDefault);
+        assert_eq!(overview.budget.daily_cap_gb, 6.5);
+        assert_eq!(overview.budget.monthly_cap_gb, 200.0);
+        assert!(overview.budget.auto_block_on_cap);
+
+        let apps = target.list_apps();
+        assert_eq!(apps.len(), 1);
+        assert_eq!(apps[0].rule, RuleAction::Block);
+        assert_eq!(apps[0].daily_cap_mb, Some(300));
     }
 }

@@ -13,7 +13,7 @@ use std::sync::{Arc, Mutex};
 
 use gauge_core::{
     ActivityEntry, AppEntry, DailyUsagePoint, DataBudgetConfig, DataSaverPreset, FirewallMode,
-    GaugeEngine, IconCache, PresetApplyResult, RuleAction, SystemOverview,
+    GaugeEngine, IconCache, ImportSummary, PresetApplyResult, RuleAction, SystemOverview,
 };
 use tauri::{AppHandle, State};
 
@@ -152,6 +152,44 @@ pub fn get_app_icons(
         .lock()
         .map_err(|_| "Icon cache lock poisoned".to_string())?;
     Ok(cache.get_or_extract_batch(&pairs))
+}
+
+#[tauri::command]
+pub fn export_config_json(state: State<'_, AppState>) -> Result<String, String> {
+    let engine = state.engine.lock().map_err(|_| "Engine lock poisoned".to_string())?;
+    engine.export_config_json()
+}
+
+#[tauri::command]
+pub fn import_config_json(
+    json: String,
+    state: State<'_, AppState>,
+) -> Result<ImportSummary, String> {
+    let mut engine = state.engine.lock().map_err(|_| "Engine lock poisoned".to_string())?;
+    engine.import_config_json(&json)
+}
+
+/// Opens Windows Explorer with the executable file highlighted.
+#[tauri::command]
+pub fn reveal_app_in_explorer(exe_path: String) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        let path = std::path::Path::new(&exe_path);
+        if !path.is_absolute() || !path.exists() {
+            return Err(format!("Executable path not found on disk: {exe_path}"));
+        }
+        std::process::Command::new("explorer.exe")
+            .arg(format!("/select,{}", exe_path))
+            .spawn()
+            .map_err(|e| format!("Failed to open Windows Explorer: {e}"))?;
+        Ok(())
+    }
+
+    #[cfg(not(windows))]
+    {
+        let _ = exe_path;
+        Err("Reveal in Explorer is only supported on Windows.".to_string())
+    }
 }
 
 /// Relaunches Gauge with Windows UAC elevation ("Run as Administrator") so
