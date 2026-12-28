@@ -66,6 +66,8 @@ pub struct AppEntry {
     pub rate_up_bps: u64,
     /// Optional per-app daily data cap in megabytes (MB).
     pub daily_cap_mb: Option<u64>,
+    /// True when `daily_cap_mb` is configured and today's usage has reached or exceeded it.
+    pub cap_exceeded: bool,
 }
 
 /// Global PC data consumption budget settings.
@@ -146,6 +148,8 @@ pub struct SystemOverview {
     pub firewall_enabled: bool,
     pub firewall_mode: FirewallMode,
     pub engine_stage: EngineStage,
+    pub firewall_note: String,
+    pub active_wfp_filters: usize,
     pub metering_status: MeteringStatus,
     pub metering_note: String,
     pub db_path: Option<String>,

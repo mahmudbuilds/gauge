@@ -11,6 +11,9 @@ use crate::scanner::{ScannedApp, normalize_exe_id, scan_running_apps};
 use crate::storage::{
     GaugeStore, PersistedSettings, format_date_key, format_month_prefix, local_today,
 };
+use crate::wfp::{
+    AppFilterSpec, FilterVerdict, FirewallBackendStatus, FirewallPolicyPlan, WfpController,
+};
 
 const MAX_ACTIVITY_LOG: usize = 100;
 
@@ -39,6 +42,8 @@ pub struct GaugeEngine {
     activity: Vec<ActivityEntry>,
     next_event_id: u64,
     store: Option<GaugeStore>,
+    wfp: WfpController,
+    self_exe_path: Option<String>,
 }
 
 impl Default for GaugeEngine {
@@ -95,6 +100,8 @@ impl GaugeEngine {
             activity: Vec::new(),
             next_event_id: 1,
             store: None,
+            wfp: WfpController::new_preview(),
+            self_exe_path: None,
         }
     }
 
@@ -142,6 +149,118 @@ impl GaugeEngine {
         if changed {
             self.record_activity("Network meter", &note_str, ActivityKind::System);
         }
+    }
+
+    /// Attaches a live (or non-elevated) Windows Filtering Platform controller and
+    /// immediately reconciles any restored rules into the dynamic WFP sublayer.
+    pub fn attach_wfp(&mut self, controller: WfpController) {
+        let status = controller.status();
+        let note = controller.note().to_string();
+        self.wfp = controller;
+        self.self_exe_path = std::env::current_exe()
+            .ok()
+            .map(|p| p.to_string_lossy().to_string());
+        self.engine_stage = if status == FirewallBackendStatus::ActiveWfp {
+            EngineStage::ActiveWfp
+        } else {
+            EngineStage::Preview
+        };
+
+        self.sync_wfp();
+
+        let detail = if status == FirewallBackendStatus::ActiveWfp {
+            format!(
+                "{note} ({} filter(s) installed)",
+                self.wfp.active_filter_count()
+            )
+        } else {
+            note
+        };
+        self.record_activity("WFP Firewall", &detail, ActivityKind::System);
+    }
+
+    /// Compiles the current engine state into a deterministic, OS-independent WFP policy plan.
+    pub fn compile_firewall_plan(&self) -> FirewallPolicyPlan {
+        if !self.firewall_enabled {
+            return FirewallPolicyPlan::disabled();
+        }
+
+        let mut app_filters: Vec<AppFilterSpec> = Vec::new();
+        for app in self.discovered_apps.values() {
+            let rule = self
+                .rules
+                .get(&app.id)
+                .copied()
+                .unwrap_or(RuleAction::Inherit);
+            let cap_auto_blocked = self.is_auto_blocked_by_cap(&app.id, rule);
+
+            if cap_auto_blocked {
+                app_filters.push(AppFilterSpec {
+                    app_id: app.id.clone(),
+                    exe_path: app.exe_path.clone(),
+                    verdict: FilterVerdict::Block,
+                    reason: "Auto-blocked: daily data cap reached".to_string(),
+                });
+                continue;
+            }
+
+            match (self.firewall_mode, rule) {
+                (FirewallMode::AllowByDefault, RuleAction::Block) => {
+                    app_filters.push(AppFilterSpec {
+                        app_id: app.id.clone(),
+                        exe_path: app.exe_path.clone(),
+                        verdict: FilterVerdict::Block,
+                        reason: "Blocked by user rule".to_string(),
+                    });
+                }
+                (FirewallMode::BlockByDefault, RuleAction::Allow) => {
+                    app_filters.push(AppFilterSpec {
+                        app_id: app.id.clone(),
+                        exe_path: app.exe_path.clone(),
+                        verdict: FilterVerdict::Allow,
+                        reason: "Allowed by user rule".to_string(),
+                    });
+                }
+                (FirewallMode::BlockByDefault, RuleAction::Block) => {
+                    app_filters.push(AppFilterSpec {
+                        app_id: app.id.clone(),
+                        exe_path: app.exe_path.clone(),
+                        verdict: FilterVerdict::Block,
+                        reason: "Explicitly blocked by user rule".to_string(),
+                    });
+                }
+                _ => {}
+            }
+        }
+
+        // Deterministic ordering makes tests and diagnostics clean.
+        app_filters.sort_by(|a, b| a.app_id.cmp(&b.app_id));
+
+        FirewallPolicyPlan {
+            enabled: true,
+            mode: self.firewall_mode,
+            allow_loopback: true,
+            self_exe_path: self.self_exe_path.clone(),
+            app_filters,
+        }
+    }
+
+    /// Reconciles the attached WFP controller to match the current engine state.
+    pub fn sync_wfp(&mut self) {
+        let plan = self.compile_firewall_plan();
+        if let Err(err) = self.wfp.sync(&plan) {
+            self.record_activity(
+                "WFP Firewall",
+                &format!("Failed to sync WFP filters: {err}"),
+                ActivityKind::Alert,
+            );
+        }
+    }
+
+    /// Closes the dynamic WFP session cleanly on app exit.
+    pub fn shutdown_wfp(&mut self) {
+        let _ = self.wfp.clear_all();
+        self.wfp.close();
     }
 
     /// Refreshes the list of currently running executables on this machine.
@@ -197,8 +316,10 @@ impl GaugeEngine {
         elapsed_secs: f64,
     ) -> TrafficTick {
         // Handle midnight calendar date rollover cleanly.
+        let mut policy_changed = false;
         if today != self.current_date {
             self.rollover_day(today);
+            policy_changed = true;
         }
 
         // Register any brand-new executables observed by ETW before applying their bytes.
@@ -263,11 +384,17 @@ impl GaugeEngine {
                 .get(&app_id)
                 .map(|a| a.name.clone())
                 .unwrap_or_else(|| app_id.clone());
-            self.record_activity(
-                &app_name,
-                &format!("Reached daily data cap ({cap_mb} MB)"),
-                ActivityKind::Alert,
-            );
+            let detail = if self.budget.auto_block_on_cap {
+                policy_changed = true;
+                format!("Reached daily data cap ({cap_mb} MB) — auto-blocked until midnight")
+            } else {
+                format!("Reached daily data cap ({cap_mb} MB)")
+            };
+            self.record_activity(&app_name, &detail, ActivityKind::Alert);
+        }
+
+        if policy_changed {
+            self.sync_wfp();
         }
 
         // Check global daily budget warning threshold (once per day).
@@ -343,7 +470,7 @@ impl GaugeEngine {
         }]
     }
 
-    /// Computes whether an app is effectively allowed right now.
+    /// Computes whether an app is effectively allowed right now (ignoring per-app cap state).
     pub fn is_effective_allowed(&self, rule: RuleAction) -> bool {
         if !self.firewall_enabled {
             return true;
@@ -353,6 +480,28 @@ impl GaugeEngine {
             RuleAction::Block => false,
             RuleAction::Inherit => matches!(self.firewall_mode, FirewallMode::AllowByDefault),
         }
+    }
+
+    fn is_cap_exceeded(&self, app_id: &str) -> bool {
+        let Some(&cap_mb) = self.caps_mb.get(app_id) else {
+            return false;
+        };
+        let (down, up) = self.today_usage.get(app_id).copied().unwrap_or((0, 0));
+        down.saturating_add(up) >= cap_mb.saturating_mul(1024 * 1024)
+    }
+
+    fn is_auto_blocked_by_cap(&self, app_id: &str, rule: RuleAction) -> bool {
+        self.firewall_enabled
+            && self.budget.auto_block_on_cap
+            && rule != RuleAction::Allow
+            && self.is_cap_exceeded(app_id)
+    }
+
+    fn is_app_effective_allowed(&self, app_id: &str, rule: RuleAction) -> bool {
+        if self.is_auto_blocked_by_cap(app_id, rule) {
+            return false;
+        }
+        self.is_effective_allowed(rule)
     }
 
     /// Returns all known apps sorted cleanly: custom rules first, then highest traffic today,
@@ -414,6 +563,8 @@ impl GaugeEngine {
             firewall_enabled: self.firewall_enabled,
             firewall_mode: self.firewall_mode,
             engine_stage: self.engine_stage,
+            firewall_note: self.wfp.note().to_string(),
+            active_wfp_filters: self.wfp.active_filter_count(),
             metering_status: self.metering_status,
             metering_note: self.metering_note.clone(),
             db_path: self
@@ -451,6 +602,7 @@ impl GaugeEngine {
         if let Some(store) = self.store.as_ref() {
             let _ = store.save_rule(&app_clone, action, now_ms());
         }
+        self.sync_wfp();
 
         let verb = match action {
             RuleAction::Allow => "Rule set to Allow",
@@ -500,6 +652,7 @@ impl GaugeEngine {
         if let Some(store) = self.store.as_ref() {
             let _ = store.save_daily_cap(&app_clone, clean_cap, now_ms());
         }
+        self.sync_wfp();
 
         Ok(self.build_app_entry(&app_clone))
     }
@@ -508,6 +661,7 @@ impl GaugeEngine {
     pub fn set_firewall_enabled(&mut self, enabled: bool) -> SystemOverview {
         self.firewall_enabled = enabled;
         self.persist_settings();
+        self.sync_wfp();
         let detail = if enabled {
             "Firewall protection enabled"
         } else {
@@ -521,6 +675,7 @@ impl GaugeEngine {
     pub fn set_firewall_mode(&mut self, mode: FirewallMode) -> SystemOverview {
         self.firewall_mode = mode;
         self.persist_settings();
+        self.sync_wfp();
         let detail = match mode {
             FirewallMode::AllowByDefault => "Mode switched to Allow by default (Blocklist)",
             FirewallMode::BlockByDefault => "Mode switched to Block by default (Allowlist)",
@@ -542,12 +697,13 @@ impl GaugeEngine {
         self.budget = config;
         self.daily_warn_fired = false;
         self.persist_settings();
+        self.sync_wfp();
         self.record_activity("Data budget", &detail, ActivityKind::BudgetChange);
         self.overview()
     }
 
     /// Emergency safety hatch: clears all custom rules, restores `AllowByDefault`,
-    /// and pauses filtering so you can never be locked out of the network.
+    /// removes every active WFP filter, and pauses filtering so you can never be locked out.
     pub fn panic_reset(&mut self) -> SystemOverview {
         let cleared = self.rules.len();
         self.rules.clear();
@@ -557,6 +713,7 @@ impl GaugeEngine {
             let _ = store.clear_all_rules();
         }
         self.persist_settings();
+        let _ = self.wfp.clear_all();
         self.record_activity(
             "Emergency reset",
             &format!("Cleared {cleared} custom rule(s) and restored open network access"),
@@ -594,8 +751,9 @@ impl GaugeEngine {
             .get(&app.id)
             .copied()
             .unwrap_or(RuleAction::Inherit);
-        let effective_allowed = self.is_effective_allowed(rule);
+        let effective_allowed = self.is_app_effective_allowed(&app.id, rule);
         let daily_cap_mb = self.caps_mb.get(&app.id).copied();
+        let cap_exceeded = self.is_cap_exceeded(&app.id);
         let (download_bytes_today, upload_bytes_today) =
             self.today_usage.get(&app.id).copied().unwrap_or((0, 0));
         let (rate_down_bps, rate_up_bps) = self.live_rates.get(&app.id).copied().unwrap_or((0, 0));
@@ -614,6 +772,7 @@ impl GaugeEngine {
             rate_down_bps,
             rate_up_bps,
             daily_cap_mb,
+            cap_exceeded,
         }
     }
 
@@ -789,5 +948,46 @@ mod tests {
         assert_eq!(apps[0].upload_bytes_today, 1_024);
 
         let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn auto_block_on_cap_compiles_block_filter_and_unblocks_at_midnight() {
+        let mut engine = GaugeEngine::new_empty();
+        let steam = sample_app("Steam", r"C:\Games\steam.exe");
+        engine.register_app_for_test(steam.clone());
+        engine.set_app_daily_cap(&steam.id, Some(1)).unwrap();
+        engine.update_budget(DataBudgetConfig {
+            auto_block_on_cap: true,
+            ..DataBudgetConfig::default()
+        });
+
+        let day1 = NaiveDate::from_ymd_opt(2026, 12, 27).unwrap();
+        let day2 = NaiveDate::from_ymd_opt(2026, 12, 28).unwrap();
+
+        // Cross the 1 MB cap.
+        let mut deltas = HashMap::new();
+        deltas.insert(steam.id.clone(), (1_500_000, 0));
+        let tick = engine.apply_traffic_tick_at(day1, deltas, HashMap::new(), None, 1.0);
+        assert!(tick.apps[0].cap_exceeded);
+        assert!(!tick.apps[0].effective_allowed);
+
+        // Policy plan should emit a Block filter for Steam.
+        let plan = engine.compile_firewall_plan();
+        assert_eq!(plan.app_filters.len(), 1);
+        assert_eq!(plan.app_filters[0].verdict, FilterVerdict::Block);
+
+        // Explicit user Allow overrides the auto-block cleanly.
+        let allowed = engine.set_app_rule(&steam.id, RuleAction::Allow).unwrap();
+        assert!(allowed.effective_allowed);
+        assert!(engine.compile_firewall_plan().app_filters.is_empty());
+
+        // Reset rule back to Inherit, then verify midnight rollover clears the cap block.
+        engine.set_app_rule(&steam.id, RuleAction::Inherit).unwrap();
+        assert!(!engine.list_apps()[0].effective_allowed);
+
+        let next_day = engine.apply_traffic_tick_at(day2, HashMap::new(), HashMap::new(), None, 1.0);
+        assert!(!next_day.apps[0].cap_exceeded);
+        assert!(next_day.apps[0].effective_allowed);
+        assert!(engine.compile_firewall_plan().app_filters.is_empty());
     }
 }
