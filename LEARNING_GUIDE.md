@@ -1,0 +1,54 @@
+# Gauge — Developer & Learning Guide
+
+Welcome to **Gauge**, your Windows firewall and data consumption manager built with **Rust + Tauri v2 + React**.
+
+## 1. Project Map (Why Each Folder Exists)
+
+```text
+C:\gauge\
+├── Cargo.toml                  # Rust workspace root (connects all Rust crates)
+├── crates/
+│   └── gauge-core/             # Pure Rust domain logic (NO Tauri/UI dependency!)
+│       └── src/
+│           ├── model.rs        # Data structures shared with the UI via serde JSON
+│           ├── scanner.rs      # Reads live running Windows .exe processes
+│           └── state.rs        # Firewall rules, data budgets, emergency reset + unit tests
+├── src-tauri/                  # Thin desktop host (window, system tray, IPC commands)
+│   ├── tauri.conf.json         # App name, window size, bundle metadata
+│   └── src/
+│       ├── lib.rs              # App startup, Mutex state registration, Windows tray icon
+│       └── commands.rs         # `#[tauri::command]` functions called by React
+└── src/                        # React + TypeScript + Tailwind frontend (runs in WebView2)
+    ├── types.ts                # TypeScript interfaces matching Rust `model.rs`
+    ├── api.ts                  # Typed wrapper around Tauri's `invoke()` bridge
+    └── App.tsx                 # Main Gauge UI
+```
+
+## 2. How Rust and React Talk to Each Other (Tauri IPC)
+
+1. In `crates/gauge-core/src/state.rs`, Rust owns the truth (`GaugeEngine`).
+2. In `src-tauri/src/lib.rs`, we store one engine inside `Mutex<GaugeEngine>` so Tauri can safely share it across concurrent UI calls.
+3. In `src-tauri/src/commands.rs`, functions marked `#[tauri::command]` expose clean actions like `set_app_rule` and `refresh_apps`.
+4. In `src/api.ts`, React calls `invoke("set_app_rule", { id, action })`. Tauri serializes the JSON automatically using Rust's `serde` crate!
+
+## 3. Useful Commands
+
+Run from `C:\gauge`:
+
+```powershell
+# Run the Rust unit tests (fast — tests pure gauge-core logic without launching a window)
+cargo test -p gauge-core
+
+# Type-check and build the frontend
+bun run build
+
+# Launch the live Gauge desktop app with hot-reload
+bun run tauri dev
+```
+
+## 4. Roadmap
+
+- **Phase 1 (Done):** Rust workspace, live Windows `.exe` process scanner, rule & budget state machine, Windows system tray, and modern UI shell.
+- **Phase 2 (Next):** Live per-app download/upload byte counting via Windows ETW + SQLite persistence so your daily/monthly usage survives reboots.
+- **Phase 3:** Real packet filtering via Windows Filtering Platform (WFP) dynamic sessions + interactive "New app wants internet" prompts.
+- **Phase 4:** Automatic enforcement of per-app daily data caps + optional Windows Background Service split (no UAC prompts on launch).

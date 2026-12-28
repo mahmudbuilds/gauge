@@ -1,0 +1,152 @@
+# Gauge
+
+**A free, modern, lightweight Windows firewall and data consumption manager built with Rust, Tauri v2, and React.**
+
+Gauge is designed as a clean, reliable alternative to `simplewall` — pairing per-application network control with built-in daily/monthly data budgeting so you can stop background apps from quietly burning through your bandwidth or mobile hotspot.
+
+> **Project Status — Phase 1 (Foundation / Preview Mode)**
+> Gauge currently scans live running Windows applications, groups multi-process apps cleanly by `.exe` path, and manages firewall modes, per-app Allow/Block rules, daily MB caps, global budgets, and an activity log through the Rust core engine. Live per-app byte counting (**Windows ETW**) and packet enforcement (**Windows Filtering Platform**) are up next in Phases 2 and 3.
+
+---
+
+## Why Gauge?
+
+- **Built to never lock you out:** Planned firewall enforcement uses **WFP dynamic sessions** (auto-removed by Windows if the app ever crashes or closes unexpectedly) plus a two-step **Emergency Reset** safety hatch.
+- **No custom kernel drivers:** Relies on built-in Windows OS APIs — **WFP** for per-app filtering and **ETW** for per-app network byte tracking.
+- **Data-budget first:** Set PC-wide daily/monthly GB limits and per-app daily MB caps instead of guessing what ate your hotspot data.
+- **Lightweight desktop footprint:** Runs native Rust on the backend and Windows' built-in **WebView2** on the frontend — no bundled Chromium browser eating hundreds of megabytes of RAM.
+- **Clean multi-process grouping:** Browsers and Electron apps spawn dozens of PIDs; Gauge groups processes by normalized `.exe` path so you manage one clear rule per app.
+
+---
+
+## Architecture
+
+Gauge is organized as a **Cargo workspace** so core OS and domain logic stays completely decoupled from the desktop UI:
+
+```text
+┌─────────────────────────────────────────────────────────────┐
+│  Frontend (src/) — React 19 + TypeScript + Tailwind CSS v4  │
+│  Overview · Applications · Data Budget · Activity           │
+└──────────────────────────────▲──────────────────────────────┘
+                               │  Tauri v2 IPC (invoke / serde JSON)
+┌──────────────────────────────▼──────────────────────────────┐
+│  Desktop Shell (src-tauri/) — Thin Tauri v2 Host            │
+│  Native window · Windows System Tray · Mutex<GaugeEngine>   │
+└──────────────────────────────▲──────────────────────────────┘
+                               │  Rust workspace dependency
+┌──────────────────────────────▼──────────────────────────────┐
+│  Core Engine (crates/gauge-core/) — Pure Rust Crate         │
+│  Process Scanner (sysinfo) · Rule & Budget State Machine    │
+│  [Phase 2] ETW Network Meter + SQLite  ·  [Phase 3] WFP     │
+└─────────────────────────────────────────────────────────────┘
+```
+
+### Project Layout
+
+```text
+gauge/
+├── Cargo.toml                 # Cargo workspace root
+├── crates/
+│   └── gauge-core/            # Pure Rust domain logic, process scanner, rules & unit tests
+│       └── src/
+│           ├── model.rs       # Shared serde models (AppEntry, FirewallMode, DataBudgetConfig)
+│           ├── scanner.rs     # Live Windows process discovery grouped by normalized .exe path
+│           └── state.rs       # GaugeEngine state machine, emergency reset & unit tests
+├── src-tauri/                 # Thin Tauri v2 Windows host
+│   ├── tauri.conf.json        # Window configuration & bundle settings
+│   └── src/
+│       ├── lib.rs             # App initialization, Mutex state & Windows system tray
+│       └── commands.rs        # Typed #[tauri::command] IPC endpoints
+├── src/                       # React + TypeScript + Tailwind frontend
+│   ├── types.ts               # TypeScript types mirroring Rust models
+│   ├── api.ts                 # Typed Tauri invoke() client
+│   └── App.tsx                # Main desktop UI
+├── scripts/
+│   ├── vs-env.ps1             # Wires MSVC linker & Windows SDK into the current PowerShell session
+│   └── dev.ps1                # Starts Vite HMR + Cargo debug app directly
+└── LEARNING_GUIDE.md          # Beginner-friendly walkthrough of the workspace & Tauri IPC
+```
+
+---
+
+## Tech Stack
+
+| Layer | Technology |
+|---|---|
+| **Backend & Core Engine** | Rust (Edition 2024), `serde`, `sysinfo` |
+| **Desktop Host** | Tauri v2 (Windows WebView2, native System Tray) |
+| **Frontend UI** | React 19, TypeScript, Tailwind CSS v4, Vite, Lucide Icons |
+| **Package Manager** | Bun |
+
+---
+
+## Getting Started (Windows)
+
+### Prerequisites
+
+- **Windows 10 / 11 (x64)** with Microsoft Edge WebView2 Runtime
+- **Rust toolchain** (`rustup` / `cargo`, `x86_64-pc-windows-msvc`)
+- **Visual Studio 2022+ or Build Tools for Visual Studio** with *Desktop development with C++* & Windows 10/11 SDK
+- **Bun** (for frontend dependencies and Vite)
+
+### Setup & Run
+
+```powershell
+# 1. Clone the repository
+git clone https://github.com/mahmudbuilds/gauge.git
+cd gauge
+
+# 2. Install frontend dependencies
+bun install
+
+# 3. Load MSVC + Windows SDK tools into your PowerShell session (if link.exe isn't on PATH)
+.\scripts\vs-env.ps1
+
+# 4. Run the pure Rust unit tests
+cargo test -p gauge-core
+
+# 5. Launch the Gauge desktop app in development mode (Vite HMR + Cargo)
+.\scripts\dev.ps1
+```
+
+### Other Useful Commands
+
+```powershell
+# Type-check and build the frontend bundle into dist/
+bun run build
+
+# Launch Gauge directly from the prebuilt dist/ bundle (no Vite dev server required)
+.\scripts\dev.ps1 -Embedded
+```
+
+---
+
+## Roadmap
+
+- [x] **Phase 1 — Foundation & UI Shell**
+  - Cargo workspace (`gauge-core` + `src-tauri`)
+  - Live Windows `.exe` process scanner with multi-process grouping
+  - `AllowByDefault` / `BlockByDefault` modes, per-app Allow/Block/Auto rules, per-app daily MB caps, global daily/monthly GB budgets, activity log, and Emergency Reset
+  - Native Windows system tray (`Open Gauge` / `Quit Gauge`)
+  - Modern React + Tailwind UI (Overview, Applications, Data Budget, Activity)
+- [ ] **Phase 2 — Live Per-App Data Metering & Persistence**
+  - Real-time TCP/UDP byte accounting via Windows **ETW** (Kernel Network Trace)
+  - Live upload/download speeds pushed to the UI via Tauri events
+  - Local **SQLite** database so rules and daily/monthly consumption survive restarts
+- [ ] **Phase 3 — Real Firewall Enforcement (WFP)**
+  - Per-app packet filtering using **Windows Filtering Platform (WFP)** dynamic sessions
+  - One-click Data Saver presets (block background updaters & telemetry)
+- [ ] **Phase 4 — Active Enforcement, Prompts & Service Split**
+  - Data budget warnings (80%) and optional automatic blocking at 100%
+  - Interactive *"New app wants internet access"* notifications
+  - Rule import/export and optional Windows Background Service crate (`crates/gauge-service`) for UAC-free UI launches
+
+---
+
+## Documentation
+
+New to Rust or Tauri? Check out [LEARNING_GUIDE.md](LEARNING_GUIDE.md) for a guided tour of how the Cargo workspace, `Mutex` state, `serde` serialization, and Tauri IPC fit together.
+
+## License
+
+Released under the [MIT License](LICENSE).

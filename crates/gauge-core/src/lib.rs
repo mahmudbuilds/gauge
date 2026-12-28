@@ -1,0 +1,17 @@
+//! `gauge-core`: Core domain logic for the Gauge Windows firewall & data manager.
+//!
+//! Notice how this crate does NOT import `tauri`. Keeping core logic decoupled
+//! from the UI framework is a classic Rust best practice:
+//! - Faster compile times and instant `cargo test` runs
+//! - Clean separation between "what Gauge does" and "how Windows displays it"
+//! - Makes it easy to share this exact crate with a Windows Background Service later.
+
+pub mod model;
+pub mod scanner;
+pub mod state;
+
+pub use model::{
+    ActivityEntry, ActivityKind, AppEntry, DataBudgetConfig, EngineStage, FirewallMode,
+    RuleAction, SystemOverview,
+};
+pub use state::GaugeEngine;

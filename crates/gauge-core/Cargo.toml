@@ -1,0 +1,11 @@
+[package]
+name = "gauge-core"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+description = "Core domain logic, process scanning, firewall rules, and data budget engine for Gauge."
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+sysinfo = "0.33"

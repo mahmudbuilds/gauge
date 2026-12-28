@@ -1,0 +1,31 @@
+# Cargo Workspace Root for Gauge
+#
+# Why a workspace?
+# Instead of putting all Rust code inside `src-tauri`, we separate:
+#   1. `crates/gauge-core` — pure Rust domain models, process scanner, firewall/data engines.
+#      Has ZERO dependency on Tauri or any UI, so it compiles and tests in milliseconds!
+#   2. `src-tauri` — the thin Windows desktop shell (window, system tray, IPC commands).
+#
+# Later in Phase 4, adding a Windows Background Service is as easy as adding a third
+# crate (`crates/gauge-service`) that reuses `gauge-core` directly.
+
+[workspace]
+resolver = "2"
+members = [
+    "crates/gauge-core",
+    "src-tauri",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+authors = ["Gauge"]
+license = "MIT"
+
+# Release optimization profile (applies across the whole workspace)
+[profile.release]
+codegen-units = 1
+lto = true
+opt-level = 3
+panic = "abort"
+strip = true
