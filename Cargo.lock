@@ -1139,6 +1139,7 @@ dependencies = [
  "rusqlite",
  "serde",
  "sysinfo",
+ "windows 0.57.0",
 ]
 
 [[package]]

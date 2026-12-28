@@ -6,11 +6,13 @@
 //! - Clean separation between "what Gauge does" and "how Windows displays it"
 //! - Makes it easy to share this exact crate with a Windows Background Service later.
 
+pub mod meter;
 pub mod model;
 pub mod scanner;
 pub mod state;
 pub mod storage;
 
+pub use meter::{MeterSample, NetworkMeter};
 pub use model::{
     ActivityEntry, ActivityKind, AppEntry, DailyUsagePoint, DataBudgetConfig, EngineStage,
     FirewallMode, MeteringStatus, RuleAction, SystemOverview, TrafficTick,
