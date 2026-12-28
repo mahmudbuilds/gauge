@@ -7,6 +7,9 @@ use crate::model::{
     ActivityEntry, ActivityKind, AppEntry, DailyUsagePoint, DataBudgetConfig, EngineStage,
     FirewallMode, MeteringStatus, RuleAction, SystemOverview, TrafficTick,
 };
+use crate::presets::{
+    BUILTIN_PRESETS, DataSaverPreset, PresetApplyResult, find_preset, matches_preset,
+};
 use crate::scanner::{ScannedApp, normalize_exe_id, scan_running_apps};
 use crate::storage::{
     GaugeStore, PersistedSettings, format_date_key, format_month_prefix, local_today,
@@ -727,6 +730,91 @@ impl GaugeEngine {
         self.activity.iter().rev().cloned().collect()
     }
 
+    /// Evaluates all built-in Data Saver presets against discovered executables on this PC.
+    pub fn list_presets(&self) -> Vec<DataSaverPreset> {
+        BUILTIN_PRESETS
+            .iter()
+            .map(|preset| {
+                let mut matched_apps = 0usize;
+                let mut blocked_apps = 0usize;
+                for app in self.discovered_apps.values() {
+                    if matches_preset(app, preset) {
+                        matched_apps += 1;
+                        let rule = self
+                            .rules
+                            .get(&app.id)
+                            .copied()
+                            .unwrap_or(RuleAction::Inherit);
+                        if !self.is_app_effective_allowed(&app.id, rule) {
+                            blocked_apps += 1;
+                        }
+                    }
+                }
+                DataSaverPreset {
+                    id: preset.id.to_string(),
+                    name: preset.name.to_string(),
+                    description: preset.description.to_string(),
+                    exe_patterns: preset.exe_names.iter().map(|s| (*s).to_string()).collect(),
+                    matched_apps,
+                    blocked_apps,
+                }
+            })
+            .collect()
+    }
+
+    /// Applies (`block = true`) or reverts (`block = false`) a built-in Data Saver preset
+    /// across all matching discovered apps, persisting rules and syncing WFP atomically.
+    pub fn apply_preset(&mut self, preset_id: &str, block: bool) -> Result<PresetApplyResult, String> {
+        let preset =
+            find_preset(preset_id).ok_or_else(|| format!("Unknown Data Saver preset: {preset_id}"))?;
+
+        let matching: Vec<ScannedApp> = self
+            .discovered_apps
+            .values()
+            .filter(|app| matches_preset(app, preset))
+            .cloned()
+            .collect();
+
+        let target_action = if block {
+            RuleAction::Block
+        } else {
+            RuleAction::Inherit
+        };
+
+        let ts = now_ms();
+        let mut affected_apps: Vec<String> = Vec::new();
+        for app in &matching {
+            if block {
+                self.rules.insert(app.id.clone(), RuleAction::Block);
+            } else {
+                self.rules.remove(&app.id);
+            }
+            if let Some(store) = self.store.as_ref() {
+                let _ = store.save_rule(app, target_action, ts);
+            }
+            affected_apps.push(app.name.clone());
+        }
+        affected_apps.sort();
+
+        if !matching.is_empty() {
+            self.sync_wfp();
+        }
+
+        let verb = if block { "Applied" } else { "Reverted" };
+        self.record_activity(
+            preset.name,
+            &format!("{verb} Data Saver preset ({} app(s) updated)", affected_apps.len()),
+            ActivityKind::RuleChange,
+        );
+
+        Ok(PresetApplyResult {
+            preset_id: preset.id.to_string(),
+            blocked: block,
+            affected_count: affected_apps.len(),
+            affected_apps,
+        })
+    }
+
     fn persist_settings(&mut self) {
         let snapshot = PersistedSettings {
             firewall_enabled: self.firewall_enabled,
@@ -989,5 +1077,26 @@ mod tests {
         assert!(!next_day.apps[0].cap_exceeded);
         assert!(next_day.apps[0].effective_allowed);
         assert!(engine.compile_firewall_plan().app_filters.is_empty());
+    }
+
+    #[test]
+    fn data_saver_preset_blocks_and_reverts_matching_apps() {
+        let mut engine = GaugeEngine::new_empty();
+        engine.register_app_for_test(sample_app("OneDrive", r"C:\Apps\OneDrive.exe"));
+        engine.register_app_for_test(sample_app("Chrome", r"C:\Apps\chrome.exe"));
+
+        let applied = engine.apply_preset("cloud-sync", true).expect("apply preset");
+        assert_eq!(applied.affected_count, 1);
+        assert_eq!(applied.affected_apps, vec!["OneDrive".to_string()]);
+        assert_eq!(engine.overview().blocked_apps, 1);
+
+        let presets = engine.list_presets();
+        let cloud = presets.iter().find(|p| p.id == "cloud-sync").unwrap();
+        assert_eq!(cloud.matched_apps, 1);
+        assert_eq!(cloud.blocked_apps, 1);
+
+        let reverted = engine.apply_preset("cloud-sync", false).expect("revert preset");
+        assert_eq!(reverted.affected_count, 1);
+        assert_eq!(engine.overview().blocked_apps, 0);
     }
 }

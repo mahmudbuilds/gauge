@@ -8,6 +8,7 @@
 
 pub mod meter;
 pub mod model;
+pub mod presets;
 pub mod scanner;
 pub mod state;
 pub mod storage;
@@ -18,6 +19,7 @@ pub use model::{
     ActivityEntry, ActivityKind, AppEntry, DailyUsagePoint, DataBudgetConfig, EngineStage,
     FirewallMode, MeteringStatus, RuleAction, SystemOverview, TrafficTick,
 };
+pub use presets::{DataSaverPreset, PresetApplyResult};
 pub use state::GaugeEngine;
 pub use storage::GaugeStore;
 pub use wfp::{FirewallBackendStatus, FirewallPolicyPlan, WfpController, WfpSyncReport};
