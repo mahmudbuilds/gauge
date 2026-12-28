@@ -19,7 +19,9 @@
         "minWidth": 880,
         "minHeight": 580,
         "resizable": true,
-        "center": true
+        "center": true,
+        "theme": "Dark",
+        "backgroundColor": "#000000"
       }
     ],
     "security": {

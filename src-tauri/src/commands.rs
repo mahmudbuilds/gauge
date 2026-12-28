@@ -13,9 +13,10 @@ use std::sync::{Arc, Mutex};
 
 use gauge_core::{
     ActivityEntry, AppEntry, DailyUsagePoint, DataBudgetConfig, DataSaverPreset, FirewallMode,
-    GaugeEngine, IconCache, ImportSummary, PresetApplyResult, RuleAction, SystemOverview,
+    GaugeEngine, IconCache, ImportSummary, PendingAppPrompt, PresetApplyResult, RuleAction,
+    SystemOverview,
 };
-use tauri::{AppHandle, State};
+use tauri::{AppHandle, Manager, State, Theme};
 
 /// Shared state wrapper registered with `tauri::Builder::manage(...)`.
 pub struct AppState {
@@ -190,6 +191,46 @@ pub fn reveal_app_in_explorer(exe_path: String) -> Result<(), String> {
         let _ = exe_path;
         Err("Reveal in Explorer is only supported on Windows.".to_string())
     }
+}
+
+#[tauri::command]
+pub fn set_prompt_new_apps(
+    enabled: bool,
+    state: State<'_, AppState>,
+) -> Result<SystemOverview, String> {
+    let mut engine = state.engine.lock().map_err(|_| "Engine lock poisoned".to_string())?;
+    Ok(engine.set_prompt_new_apps(enabled))
+}
+
+#[tauri::command]
+pub fn list_pending_prompts(state: State<'_, AppState>) -> Result<Vec<PendingAppPrompt>, String> {
+    let engine = state.engine.lock().map_err(|_| "Engine lock poisoned".to_string())?;
+    Ok(engine.list_pending_prompts())
+}
+
+#[tauri::command]
+pub fn resolve_app_prompt(
+    app_id: String,
+    action: RuleAction,
+    state: State<'_, AppState>,
+) -> Result<AppEntry, String> {
+    let mut engine = state.engine.lock().map_err(|_| "Engine lock poisoned".to_string())?;
+    engine.resolve_app_prompt(&app_id, action)
+}
+
+/// Syncs the native Windows 11 title bar theme (`"dark"` | `"light"`) with the UI theme.
+#[tauri::command]
+pub fn set_window_theme(theme: String, app: AppHandle) -> Result<(), String> {
+    let parsed = match theme.to_lowercase().as_str() {
+        "light" => Theme::Light,
+        _ => Theme::Dark,
+    };
+    if let Some(window) = app.get_webview_window("main") {
+        window
+            .set_theme(Some(parsed))
+            .map_err(|e| format!("Failed to update native window theme: {e}"))?;
+    }
+    Ok(())
 }
 
 /// Relaunches Gauge with Windows UAC elevation ("Run as Administrator") so

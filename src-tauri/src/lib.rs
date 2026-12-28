@@ -7,7 +7,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use commands::AppState;
-use gauge_core::{GaugeEngine, GaugeStore, NetworkMeter, WfpController};
+use gauge_core::{GaugeEngine, GaugeStore, NetworkMeter, ProcessScanner, WfpController};
 use tauri::{
     Emitter, Manager, RunEvent,
     menu::{Menu, MenuItem},
@@ -51,6 +51,7 @@ pub fn run() {
                 .spawn(move || {
                     let mut last_tick = Instant::now();
                     let mut tick_count: u64 = 0;
+                    let mut process_scanner = ProcessScanner::new();
 
                     while !ticker_stop.load(Ordering::Relaxed) {
                         // Sleep 1s in 100ms increments so shutdown is immediate.
@@ -74,25 +75,38 @@ pub fn run() {
                             meter.clear_pid_cache();
                         }
 
-                        let tick_payload = {
+                        // Scan running Windows processes OUTSIDE `ticker_engine.lock()` so UI
+                        // clicks and nav switches never stall waiting for `sysinfo`.
+                        let scanned_apps = if tick_count % 5 == 0 {
+                            Some(process_scanner.scan())
+                        } else {
+                            None
+                        };
+
+                        let (tick_payload, new_prompts) = {
                             match ticker_engine.lock() {
                                 Ok(mut guard) => {
-                                    if tick_count % 5 == 0 {
-                                        guard.refresh_processes();
+                                    if let Some(live) = scanned_apps {
+                                        guard.merge_scanned_processes(live);
                                     }
-                                    Some(guard.apply_traffic_tick(
+                                    let tick = guard.apply_traffic_tick(
                                         sample.per_app_deltas,
                                         sample.newly_seen_apps,
                                         sample.system_fallback_rates,
                                         elapsed_secs,
-                                    ))
+                                    );
+                                    let prompts = guard.take_new_prompts();
+                                    (Some(tick), prompts)
                                 }
-                                Err(_) => None,
+                                Err(_) => (None, Vec::new()),
                             }
                         };
 
                         if let Some(payload) = tick_payload {
                             let _ = app_handle.emit("gauge:tick", &payload);
+                        }
+                        for prompt in new_prompts {
+                            let _ = app_handle.emit("gauge:new-app", &prompt);
                         }
                     }
 
@@ -151,6 +165,10 @@ pub fn run() {
             commands::export_config_json,
             commands::import_config_json,
             commands::reveal_app_in_explorer,
+            commands::set_prompt_new_apps,
+            commands::list_pending_prompts,
+            commands::resolve_app_prompt,
+            commands::set_window_theme,
             commands::relaunch_as_admin,
         ])
         .build(tauri::generate_context!())
