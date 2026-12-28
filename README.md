@@ -4,8 +4,8 @@
 
 Gauge is designed as a clean, reliable alternative to `simplewall` — pairing per-application network control with built-in daily/monthly data budgeting so you can stop background apps from quietly burning through your bandwidth or mobile hotspot.
 
-> **Project Status — Phase 1 (Foundation / Preview Mode)**
-> Gauge currently scans live running Windows applications, groups multi-process apps cleanly by `.exe` path, and manages firewall modes, per-app Allow/Block rules, daily MB caps, global budgets, and an activity log through the Rust core engine. Live per-app byte counting (**Windows ETW**) and packet enforcement (**Windows Filtering Platform**) are up next in Phases 2 and 3.
+> **Project Status — Phase 2 (Live Data Metering & Persistence)**
+> Gauge now tracks real-time per-app TCP/UDP traffic via **Windows ETW** (with automatic PC-wide adapter fallback and one-click Administrator elevation), persists rules, budgets, and daily/monthly history in local **SQLite**, and streams live speeds to the UI every second over Tauri events. Real packet blocking via **Windows Filtering Platform (WFP)** connects next in Phase 3.
 
 ---
 
@@ -37,7 +37,7 @@ Gauge is organized as a **Cargo workspace** so core OS and domain logic stays co
 ┌──────────────────────────────▼──────────────────────────────┐
 │  Core Engine (crates/gauge-core/) — Pure Rust Crate         │
 │  Process Scanner (sysinfo) · Rule & Budget State Machine    │
-│  [Phase 2] ETW Network Meter + SQLite  ·  [Phase 3] WFP     │
+│  ETW Network Meter + SQLite (Phase 2) · [Phase 3] WFP       │
 └─────────────────────────────────────────────────────────────┘
 ```
 
@@ -49,9 +49,11 @@ gauge/
 ├── crates/
 │   └── gauge-core/            # Pure Rust domain logic, process scanner, rules & unit tests
 │       └── src/
-│           ├── model.rs       # Shared serde models (AppEntry, FirewallMode, DataBudgetConfig)
+│           ├── model.rs       # Shared serde models (AppEntry, FirewallMode, TrafficTick)
 │           ├── scanner.rs     # Live Windows process discovery grouped by normalized .exe path
-│           └── state.rs       # GaugeEngine state machine, emergency reset & unit tests
+│           ├── storage.rs     # Local SQLite persistence for rules, budgets & daily usage
+│           ├── meter.rs       # Windows ETW kernel network meter + non-elevated adapter fallback
+│           └── state.rs       # GaugeEngine state machine, alerts, rollover & unit tests
 ├── src-tauri/                 # Thin Tauri v2 Windows host
 │   ├── tauri.conf.json        # Window configuration & bundle settings
 │   └── src/
@@ -129,10 +131,10 @@ bun run build
   - `AllowByDefault` / `BlockByDefault` modes, per-app Allow/Block/Auto rules, per-app daily MB caps, global daily/monthly GB budgets, activity log, and Emergency Reset
   - Native Windows system tray (`Open Gauge` / `Quit Gauge`)
   - Modern React + Tailwind UI (Overview, Applications, Data Budget, Activity)
-- [ ] **Phase 2 — Live Per-App Data Metering & Persistence**
-  - Real-time TCP/UDP byte accounting via Windows **ETW** (Kernel Network Trace)
-  - Live upload/download speeds pushed to the UI via Tauri events
-  - Local **SQLite** database so rules and daily/monthly consumption survive restarts
+- [x] **Phase 2 — Live Per-App Data Metering & Persistence**
+  - Real-time TCP/UDP byte accounting via Windows **ETW** (`GaugeNetworkMonitor` system logger) with non-elevated PC-wide adapter fallback and one-click UAC elevation
+  - Live upload/download speeds pushed to the UI every second via `gauge:tick` Tauri events
+  - Local **SQLite** database (`%LOCALAPPDATA%\Gauge\gauge.db`) with midnight rollover and a 7-day usage history chart
 - [ ] **Phase 3 — Real Firewall Enforcement (WFP)**
   - Per-app packet filtering using **Windows Filtering Platform (WFP)** dynamic sessions
   - One-click Data Saver presets (block background updaters & telemetry)

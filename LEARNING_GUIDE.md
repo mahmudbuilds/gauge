@@ -12,7 +12,9 @@ C:\gauge\
 │       └── src/
 │           ├── model.rs        # Data structures shared with the UI via serde JSON
 │           ├── scanner.rs      # Reads live running Windows .exe processes
-│           └── state.rs        # Firewall rules, data budgets, emergency reset + unit tests
+│           ├── storage.rs      # Local SQLite persistence (%LOCALAPPDATA%\Gauge\gauge.db)
+│           ├── meter.rs        # Windows ETW kernel network byte counter + adapter fallback
+│           └── state.rs        # Firewall rules, budgets, alerts, rollover + unit tests
 ├── src-tauri/                  # Thin desktop host (window, system tray, IPC commands)
 │   ├── tauri.conf.json         # App name, window size, bundle metadata
 │   └── src/
@@ -26,10 +28,10 @@ C:\gauge\
 
 ## 2. How Rust and React Talk to Each Other (Tauri IPC)
 
-1. In `crates/gauge-core/src/state.rs`, Rust owns the truth (`GaugeEngine`).
-2. In `src-tauri/src/lib.rs`, we store one engine inside `Mutex<GaugeEngine>` so Tauri can safely share it across concurrent UI calls.
-3. In `src-tauri/src/commands.rs`, functions marked `#[tauri::command]` expose clean actions like `set_app_rule` and `refresh_apps`.
-4. In `src/api.ts`, React calls `invoke("set_app_rule", { id, action })`. Tauri serializes the JSON automatically using Rust's `serde` crate!
+1. In `crates/gauge-core/src/state.rs`, Rust owns the truth (`GaugeEngine`) and persists changes into SQLite (`storage.rs`).
+2. In `src-tauri/src/lib.rs`, we store one engine inside `Arc<Mutex<GaugeEngine>>` so both IPC commands and the 1-second background ticker thread can share it safely.
+3. **Request / Response (`invoke`):** Functions marked `#[tauri::command]` in `src-tauri/src/commands.rs` handle clicks like `set_app_rule` and `relaunch_as_admin`.
+4. **Live Push Stream (`emit` / `listen`):** Every second, the Rust background thread drains `NetworkMeter`, updates `GaugeEngine`, and calls `app.emit("gauge:tick", &tick)`. React subscribes once via `listen("gauge:tick", ...)` so speeds update live without polling.
 
 ## 3. Useful Commands
 
@@ -49,6 +51,6 @@ bun run tauri dev
 ## 4. Roadmap
 
 - **Phase 1 (Done):** Rust workspace, live Windows `.exe` process scanner, rule & budget state machine, Windows system tray, and modern UI shell.
-- **Phase 2 (Next):** Live per-app download/upload byte counting via Windows ETW + SQLite persistence so your daily/monthly usage survives reboots.
-- **Phase 3:** Real packet filtering via Windows Filtering Platform (WFP) dynamic sessions + interactive "New app wants internet" prompts.
+- **Phase 2 (Done):** Live per-app download/upload byte counting via Windows ETW (`meter.rs`), local SQLite persistence (`storage.rs`), 1-second `gauge:tick` Tauri event stream, 7-day history chart, and one-click Administrator relaunch.
+- **Phase 3 (Next):** Real packet filtering via Windows Filtering Platform (WFP) dynamic sessions + interactive "New app wants internet" prompts.
 - **Phase 4:** Automatic enforcement of per-app daily data caps + optional Windows Background Service split (no UAC prompts on launch).
