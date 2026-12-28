@@ -115,6 +115,15 @@ pub struct ActivityEntry {
     pub kind: ActivityKind,
 }
 
+/// Aggregated download/upload bytes for a single calendar date (`YYYY-MM-DD`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DailyUsagePoint {
+    pub date: String,
+    pub download_bytes: u64,
+    pub upload_bytes: u64,
+}
+
 /// Top-level snapshot displayed on the Gauge dashboard and sidebar.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

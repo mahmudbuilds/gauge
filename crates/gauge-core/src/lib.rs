@@ -9,9 +9,11 @@
 pub mod model;
 pub mod scanner;
 pub mod state;
+pub mod storage;
 
 pub use model::{
-    ActivityEntry, ActivityKind, AppEntry, DataBudgetConfig, EngineStage, FirewallMode,
-    RuleAction, SystemOverview,
+    ActivityEntry, ActivityKind, AppEntry, DailyUsagePoint, DataBudgetConfig, EngineStage,
+    FirewallMode, RuleAction, SystemOverview,
 };
 pub use state::GaugeEngine;
+pub use storage::GaugeStore;
