@@ -1,88 +1,133 @@
 # Gauge
 
-**A free, modern, lightweight Windows firewall and data consumption manager built with Rust, Tauri v2, and React.**
+**A free, lightweight Windows desktop firewall and data consumption manager built with Rust, Tauri v2, and React.**
 
-Gauge is designed as a clean, reliable alternative to `simplewall` — pairing per-application network control with built-in daily/monthly data budgeting so you can stop background apps from quietly burning through your bandwidth or mobile hotspot.
-
-> **Project Status — Phase 4 (Full Feature Stack Live)**
-> Gauge now includes live Windows `.exe` icon extraction, real-time per-app **ETW** traffic metering, crash-safe dynamic **WFP** firewall enforcement (IPv4 + IPv6, outbound + inbound), automatic daily-cap blocking with midnight unblock, local **SQLite** persistence, one-click **Data Saver presets**, portable JSON config export/import, interactive **"New app wants internet"** prompts, native Windows dark/light titlebar sync, and a lock-free background process scanner.
+Gauge is built as a clean, reliable replacement for `simplewall` — combining per-application network filtering with real-time per-app bandwidth metering, daily/monthly data caps, and a fast monochrome desktop interface.
 
 ---
 
-## Why Gauge?
+## Features
 
-- **Built to never lock you out:** Planned firewall enforcement uses **WFP dynamic sessions** (auto-removed by Windows if the app ever crashes or closes unexpectedly) plus a two-step **Emergency Reset** safety hatch.
-- **No custom kernel drivers:** Relies on built-in Windows OS APIs — **WFP** for per-app filtering and **ETW** for per-app network byte tracking.
-- **Data-budget first:** Set PC-wide daily/monthly GB limits and per-app daily MB caps instead of guessing what ate your hotspot data.
-- **Lightweight desktop footprint:** Runs native Rust on the backend and Windows' built-in **WebView2** on the frontend — no bundled Chromium browser eating hundreds of megabytes of RAM.
-- **Clean multi-process grouping:** Browsers and Electron apps spawn dozens of PIDs; Gauge groups processes by normalized `.exe` path so you manage one clear rule per app.
+### Firewall & Protection
+- **Crash-safe Windows Filtering Platform (WFP):** Enforces outbound and inbound rules across IPv4 and IPv6 using a **dynamic WFP session** (`FWPM_SESSION_FLAG_DYNAMIC`). If Gauge exits, crashes, or is terminated, Windows automatically removes every Gauge filter so you can never get locked out of the internet.
+- **Allowlist & Blocklist Modes:** Switch anytime between **Allow by default** (safest starting point — block noisy apps) and **Block by default** (strict `simplewall`-style allowlist).
+- **Loopback & Self-Safety Built In:** Loopback traffic (`127.0.0.1` / `::1`) is always permitted at top priority so local dev servers and desktop IPC never break, and a two-step **Emergency Reset** wipes all rules and restores open access immediately.
+- **One-Click Data Saver Presets:** Pause common background bandwidth burners in one click — **Windows Telemetry**, **Background Auto-Updaters**, **Cloud Sync & Store**, and **Game Launchers** — with undo support.
+- **Interactive New-App Prompts:** Optionally get prompted whenever an executable without an explicit rule starts using the network (`Allow`, `Block`, or dismiss).
+
+### Data Metering & Budgets
+- **Live Per-App Traffic via Windows ETW:** Uses a dedicated Windows kernel network trace (`GaugeNetworkMonitor`) to measure TCP and UDP send/receive bytes per executable without colliding with Resource Monitor and without installing a custom kernel driver.
+- **Automatic Non-Elevated Fallback:** Launching without Administrator rights still shows live PC-wide throughput via network adapter counters and offers a one-click **Run as Administrator** button to activate per-app ETW and live WFP filtering.
+- **Daily & Monthly Budgets + Per-App Caps:** Track today's usage, monthly totals, and a 7-day history chart. Set individual daily MB caps per app and optionally **auto-block** apps that cross their cap until midnight.
+- **Local SQLite Persistence:** Rules, budgets, and historical daily totals are stored locally in `%LOCALAPPDATA%\Gauge\gauge.db` (WAL mode) with automatic midnight rollover.
+
+### Native Desktop Experience
+- **Monochrome Dark & Light Themes:** High-contrast black/white interface synced directly with the native Windows 11 title bar (`set_window_theme`) and zero white flash on startup.
+- **Real Windows App Icons:** Extracts embedded `.exe` icons natively (`ExtractIconExW`) with an in-memory PNG cache and clean monogram fallbacks for headless system binaries.
+- **Multi-Process Grouping:** Groups multi-process apps (Chrome, Edge, VS Code, Electron apps) by normalized executable path so each app has one clean rule.
+- **Instant Navigation & Virtualized Lists:** Views stay alive across tab switches, rows are virtualized, and background process scanning runs lock-free outside the engine mutex so clicks never stall.
+- **Portable Config Backup:** Export and import your rules, per-app caps, mode, and budget as a clean versioned JSON file, and reveal any executable directly in Windows Explorer.
+
+---
+
+## Keyboard Shortcuts
+
+| Shortcut | Action |
+|---|---|
+| `Ctrl + K` | Open command bar (search apps and actions) |
+| `Ctrl + F` | Jump to Applications and focus search |
+| `Ctrl + ,` | Open Settings (presets, backup/import, new-app prompts) |
+| `Ctrl + 1` – `4` | Switch directly between Overview, Applications, Data budget, and Activity |
+
+---
+
+## Running Without vs. With Administrator Privileges
+
+Windows requires Administrator privileges for both **ETW Kernel Network tracing** and **WFP packet filtering**. Gauge handles both modes cleanly:
+
+| Capability | Standard User | Administrator |
+|---|---|---|
+| Live running Windows app discovery & grouping | Yes | Yes |
+| Real `.exe` app icons & Explorer reveal | Yes | Yes |
+| Configuring rules, caps, presets & SQLite persistence | Yes | Yes |
+| Live PC-wide download/upload throughput | Yes (adapter counters) | Yes (per-app ETW) |
+| Live per-app byte tracking & 7-day per-app totals | Prompts to elevate | **Active (ETW)** |
+| Live packet blocking & daily-cap auto-blocking | Preview mode | **Active (WFP)** |
+
+Click **Run as Administrator** inside Gauge (or start it from an elevated terminal) whenever you want live per-app ETW metering and WFP packet enforcement.
 
 ---
 
 ## Architecture
 
-Gauge is organized as a **Cargo workspace** so core OS and domain logic stays completely decoupled from the desktop UI:
+Gauge is structured as a **Rust Cargo workspace** so all core OS, storage, and firewall logic lives in a pure Rust crate (`gauge-core`) with zero dependency on Tauri or any UI framework:
 
 ```text
-┌─────────────────────────────────────────────────────────────┐
-│  Frontend (src/) — React 19 + TypeScript + Tailwind CSS v4  │
-│  Overview · Applications · Data Budget · Activity           │
-└──────────────────────────────▲──────────────────────────────┘
-                               │  Tauri v2 IPC (invoke / serde JSON)
-┌──────────────────────────────▼──────────────────────────────┐
-│  Desktop Shell (src-tauri/) — Thin Tauri v2 Host            │
-│  Native window · Windows System Tray · Mutex<GaugeEngine>   │
-└──────────────────────────────▲──────────────────────────────┘
-                               │  Rust workspace dependency
-┌──────────────────────────────▼──────────────────────────────┐
-│  Core Engine (crates/gauge-core/) — Pure Rust Crate         │
-│  Process Scanner · ETW Network Meter · SQLite Persistence   │
-│  WFP Dynamic Firewall (Phase 3) · Data Saver Presets        │
-└─────────────────────────────────────────────────────────────┘
+┌──────────────────────────────────────────────────────────────────┐
+│  Frontend (src/) — React 19 + TypeScript + Tailwind CSS v4       │
+│  Overview · Applications · Data Budget · Activity · Ctrl+K Bar   │
+└───────────────────────────────▲──────────────────────────────────┘
+                                │  Tauri v2 IPC: invoke() commands
+                                │  + live push events (gauge:tick, gauge:new-app)
+┌───────────────────────────────▼──────────────────────────────────┐
+│  Desktop Shell (src-tauri/) — Thin Tauri v2 Windows Host         │
+│  Native window · System tray · Lock-free ticker · IconCache      │
+└───────────────────────────────▲──────────────────────────────────┘
+                                │  Cargo workspace dependency
+┌───────────────────────────────▼──────────────────────────────────┐
+│  Core Engine (crates/gauge-core/) — Pure Rust Crate              │
+│  ProcessScanner · ETW NetworkMeter · Dynamic WfpController       │
+│  SQLite GaugeStore · Data Saver Presets · Icon Extractor · Backup│
+└──────────────────────────────────────────────────────────────────┘
 ```
 
 ### Project Layout
 
 ```text
 gauge/
-├── Cargo.toml                 # Cargo workspace root
+├── Cargo.toml                      # Cargo workspace root
 ├── crates/
-│   └── gauge-core/            # Pure Rust domain logic, process scanner, rules & unit tests
+│   └── gauge-core/                 # Pure Rust engine (no Tauri/UI dependency)
 │       └── src/
-│           ├── model.rs       # Shared serde models (AppEntry, FirewallMode, TrafficTick)
-│           ├── scanner.rs     # Live Windows process discovery grouped by normalized .exe path
-│           ├── storage.rs     # Local SQLite persistence for rules, budgets & daily usage
-│           ├── meter.rs       # Windows ETW kernel network meter + non-elevated adapter fallback
-│           ├── wfp.rs         # Crash-safe dynamic Windows Filtering Platform (WFP) controller
-│           ├── presets.rs     # Curated one-click Data Saver presets (telemetry, updaters, sync, games)
-│           ├── icons.rs       # Native Windows .exe icon extractor (ExtractIconExW -> cached PNG)
-│           ├── backup.rs      # Versioned portable JSON config export & import
-│           └── state.rs       # GaugeEngine state machine, prompts, cap enforcement & unit tests
-├── src-tauri/                 # Thin Tauri v2 Windows host
-│   ├── tauri.conf.json        # Window configuration & bundle settings
+│           ├── model.rs            # Serde JSON models shared with TypeScript
+│           ├── scanner.rs          # Reusable ProcessScanner grouped by normalized .exe path
+│           ├── storage.rs          # Bundled SQLite store (%LOCALAPPDATA%\Gauge\gauge.db)
+│           ├── meter.rs            # Windows ETW kernel network meter + adapter fallback
+│           ├── wfp.rs              # Crash-safe dynamic WFP firewall controller
+│           ├── presets.rs          # Built-in Data Saver presets
+│           ├── icons.rs            # Windows .exe icon extractor (ExtractIconExW -> PNG)
+│           ├── backup.rs           # Versioned portable JSON config export/import
+│           └── state.rs            # GaugeEngine state machine, cap enforcement & unit tests
+├── src-tauri/                      # Thin Tauri v2 desktop host
+│   ├── tauri.conf.json             # Window settings, dark startup theme & bundle config
 │   └── src/
-│       ├── lib.rs             # App initialization, Mutex state & Windows system tray
-│       └── commands.rs        # Typed #[tauri::command] IPC endpoints
-├── src/                       # React + TypeScript + Tailwind frontend
-│   ├── types.ts               # TypeScript types mirroring Rust models
-│   ├── api.ts                 # Typed Tauri invoke() client
-│   └── App.tsx                # Main desktop UI
+│       ├── lib.rs                  # Startup wiring, lock-free 1s ticker & system tray
+│       └── commands.rs             # Typed #[tauri::command] IPC endpoints
+├── src/                            # React + TypeScript + Tailwind frontend
+│   ├── types.ts                    # TypeScript mirrors of Rust serde structs
+│   ├── api.ts                      # Typed Tauri invoke() and listen() client
+│   ├── App.tsx                     # Root desktop shell, shortcuts & state coordination
+│   ├── views/                      # OverviewView, AppsView, BudgetView, ActivityView
+│   ├── components/                 # AppSheet, CommandPalette, SettingsSheet, instruments, UI
+│   └── lib/                        # Native window hooks, icon loader, virtual rows, motion
 ├── scripts/
-│   ├── vs-env.ps1             # Wires MSVC linker & Windows SDK into the current PowerShell session
-│   └── dev.ps1                # Starts Vite HMR + Cargo debug app directly
-└── LEARNING_GUIDE.md          # Beginner-friendly walkthrough of the workspace & Tauri IPC
+│   ├── vs-env.ps1                  # Loads MSVC linker & Windows SDK into PowerShell
+│   └── dev.ps1                     # Launches Vite HMR + Cargo directly on Windows
+├── ARCHITECTURE.md                 # Deep-dive into WFP weights, ETW MOF layout, SQLite & IPC
+├── LEARNING_GUIDE.md               # Beginner-friendly Rust + Tauri walkthrough
+└── LICENSE                         # MIT License
 ```
 
 ---
 
 ## Tech Stack
 
-| Layer | Technology |
+| Layer | Technologies |
 |---|---|
-| **Backend & Core Engine** | Rust (Edition 2024), `serde`, `sysinfo` |
-| **Desktop Host** | Tauri v2 (Windows WebView2, native System Tray) |
+| **Core Engine** | Rust (Edition 2024), `windows` (WFP, ETW, GDI, Shell, Threading), `rusqlite` (bundled SQLite), `sysinfo`, `chrono`, `serde`, `serde_json`, `png`, `base64` |
+| **Desktop Host** | Tauri v2 (Windows WebView2, native System Tray, `tauri-plugin-opener`) |
 | **Frontend UI** | React 19, TypeScript, Tailwind CSS v4, Vite, Lucide Icons |
-| **Package Manager** | Bun |
+| **Tooling** | Cargo, Bun |
 
 ---
 
@@ -92,10 +137,10 @@ gauge/
 
 - **Windows 10 / 11 (x64)** with Microsoft Edge WebView2 Runtime
 - **Rust toolchain** (`rustup` / `cargo`, `x86_64-pc-windows-msvc`)
-- **Visual Studio 2022+ or Build Tools for Visual Studio** with *Desktop development with C++* & Windows 10/11 SDK
-- **Bun** (for frontend dependencies and Vite)
+- **Visual Studio 2022+ or Build Tools for Visual Studio** with *Desktop development with C++* and Windows 10/11 SDK
+- **Bun** (for installing frontend dependencies and running Vite)
 
-### Setup & Run
+### Clone, Test & Run
 
 ```powershell
 # 1. Clone the repository
@@ -105,57 +150,58 @@ cd gauge
 # 2. Install frontend dependencies
 bun install
 
-# 3. Load MSVC + Windows SDK tools into your PowerShell session (if link.exe isn't on PATH)
+# 3. Load MSVC linker + Windows SDK paths into this PowerShell session (if link.exe isn't on PATH)
 .\scripts\vs-env.ps1
 
-# 4. Run the pure Rust unit tests
+# 4. Run the Rust unit test suite (22 tests — fast, no desktop window required)
 cargo test -p gauge-core
 
-# 5. Launch the Gauge desktop app in development mode (Vite HMR + Cargo)
+# 5. Launch Gauge in development mode (Vite HMR + Cargo)
 .\scripts\dev.ps1
 ```
 
-### Other Useful Commands
+### Additional Commands
 
 ```powershell
-# Type-check and build the frontend bundle into dist/
+# Type-check and build the production frontend bundle into dist/
 bun run build
 
-# Launch Gauge directly from the prebuilt dist/ bundle (no Vite dev server required)
+# Run Gauge purely via Cargo using the prebuilt dist/ bundle (no Vite dev server needed)
 .\scripts\dev.ps1 -Embedded
+
+# Type-check both Rust crates (gauge-core + src-tauri)
+cargo check --workspace
 ```
+
+### Troubleshooting on Windows
+
+- **`error: linker 'link.exe' not found`:** Visual Studio doesn't add `link.exe` to your global `PATH`. Run `.\scripts\vs-env.ps1` once per terminal session (or launch via `.\scripts\dev.ps1`, which loads it automatically).
+- **Prefer `.\scripts\dev.ps1` over `bun run tauri dev`:** The npm `@tauri-apps/cli` wrapper relies on a native `.node` addon that can exit silently under Bun on Windows. `.\scripts\dev.ps1` runs Vite and `cargo run -p gauge` directly.
+
+---
+
+## Privacy & Local Storage
+
+- **100% local:** Gauge makes zero outbound network calls, collects no analytics, and requires no account.
+- **Database location:** `%LOCALAPPDATA%\Gauge\gauge.db` (SQLite in WAL mode).
+- **Portable backups:** Export or import rules and budgets anytime from Settings (`Ctrl + ,`).
 
 ---
 
 ## Roadmap
 
-- [x] **Phase 1 — Foundation & UI Shell**
-  - Cargo workspace (`gauge-core` + `src-tauri`)
-  - Live Windows `.exe` process scanner with multi-process grouping
-  - `AllowByDefault` / `BlockByDefault` modes, per-app Allow/Block/Auto rules, per-app daily MB caps, global daily/monthly GB budgets, activity log, and Emergency Reset
-  - Native Windows system tray (`Open Gauge` / `Quit Gauge`)
-  - Modern React + Tailwind UI (Overview, Applications, Data Budget, Activity)
-- [x] **Phase 2 — Live Per-App Data Metering & Persistence**
-  - Real-time TCP/UDP byte accounting via Windows **ETW** (`GaugeNetworkMonitor` system logger) with non-elevated PC-wide adapter fallback and one-click UAC elevation
-  - Live upload/download speeds pushed to the UI every second via `gauge:tick` Tauri events
-  - Local **SQLite** database (`%LOCALAPPDATA%\Gauge\gauge.db`) with midnight rollover and a 7-day usage history chart
-- [x] **Phase 3 — Real Firewall Enforcement (WFP)**
-  - Per-app outbound & inbound (IPv4 + IPv6) filtering using **Windows Filtering Platform (WFP)** dynamic sessions with loopback bypass, atomic transactions, and automatic kernel cleanup on exit/crash
-  - Automatic WFP enforcement for per-app daily MB caps (`autoBlockOnCap`) with midnight auto-unblock
-  - One-click **Data Saver presets** (`telemetry`, `updaters`, `cloud-sync`, `game-launchers`) exposed via `list_presets` / `apply_preset`
-- [x] **Phase 4 — Prompts, Icons, Backup & Native Desktop Polish**
-  - Native Windows `.exe` icon extraction (`ExtractIconExW` -> cached 32×32 PNG via `get_app_icons`)
-  - Interactive *"New app wants internet"* prompt queue (`gauge:new-app` event + `list_pending_prompts` / `resolve_app_prompt`)
-  - Portable JSON rule & budget backup (`export_config_json` / `import_config_json`) + `reveal_app_in_explorer`
-  - Lock-free background process scanner (`ProcessScanner`) and native Windows 11 dark/light titlebar sync (`set_window_theme`)
-- [ ] **Next — Optional Windows Background Service (`crates/gauge-service`)**
-  - Split `gauge-core` into an elevated background service so the desktop UI opens with zero UAC prompts
+- [x] **Phase 1 — Foundation & UI Shell:** Cargo workspace, live Windows `.exe` scanner, rule/budget state machine, system tray, and desktop UI.
+- [x] **Phase 2 — Live Data Metering & Persistence:** Windows ETW per-app byte tracking, adapter fallback, bundled SQLite storage, 7-day chart, and 1-second `gauge:tick` push events.
+- [x] **Phase 3 — Real Firewall Enforcement (WFP):** Crash-safe dynamic WFP sessions (IPv4/IPv6, outbound/inbound), daily-cap auto-blocking with midnight unblock, and one-click Data Saver presets.
+- [x] **Phase 4 — Prompts, Icons, Backup & Native Polish:** Native `.exe` icons, JSON config export/import, interactive new-app prompts, `Ctrl+K` command bar, lock-free background scanning, and dark/light Windows titlebar sync.
+- [ ] **Phase 5 (Next) — Release Installer & Optional Background Service:** Standalone `.msi`/`.exe` installer plus an optional `crates/gauge-service` Windows Background Service so Gauge protects your PC from login without UAC prompts.
 
 ---
 
 ## Documentation
 
-New to Rust or Tauri? Check out [LEARNING_GUIDE.md](LEARNING_GUIDE.md) for a guided tour of how the Cargo workspace, `Mutex` state, `serde` serialization, and Tauri IPC fit together.
+- [LEARNING_GUIDE.md](LEARNING_GUIDE.md) — Beginner-friendly walkthrough of Rust, Tauri IPC, and how Gauge works under the hood.
+- [ARCHITECTURE.md](ARCHITECTURE.md) — Technical reference covering WFP filter weights, ETW MOF parsing, SQLite schema, and every IPC command/event.
 
 ## License
 
