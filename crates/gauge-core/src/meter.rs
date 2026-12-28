@@ -1,25 +1,22 @@
-//! Real-time Windows per-app network byte metering via ETW (Event Tracing for Windows).
+//! Real-time Windows per-app network byte metering via ETW (Event Tracing for Windows),
+//! plus a direct Win32 `GetIfTable2` adapter-counter fallback when running non-elevated.
 //!
-//! Educational note — how Windows measures per-app bandwidth without a kernel driver:
-//! 1. We start a private kernel trace session (`EVENT_TRACE_SYSTEM_LOGGER_MODE`) named
-//!    `"GaugeNetworkMonitor"` with `EVENT_TRACE_FLAG_NETWORK_TCPIP`.
-//!    Using a dedicated system logger avoids colliding with Resource Monitor's `"NT Kernel Logger"`.
-//! 2. Windows streams TCP and UDP Send/Recv events to our callback on a background thread.
-//!    Each event's MOF payload begins with `PID: u32` and `size: u32` (exact byte count).
-//! 3. Every second, `NetworkMeter::drain_tick()` converts PID byte counters into per-`.exe`
-//!    deltas using a fast PID cache + Win32 `QueryFullProcessImageNameW`.
-//! 4. If Gauge is launched *without* Administrator privileges, `StartTraceW` returns
-//!    `ERROR_ACCESS_DENIED` (5). Rather than crashing, we smoothly fall back to `sysinfo::Networks`
-//!    for PC-wide live throughput and report `MeteringStatus::ElevationRequired` to the UI.
+//! Educational note — why both ETW and `GetIfTable2`?
+//! - **Administrator mode (ETW):** Opens a dedicated kernel network session (`GaugeNetworkMonitor`)
+//!   that receives TCP & UDP Send/Recv events with `(PID, byte_count)` for every app.
+//! - **Standard User mode (`GetIfTable2`):** Queries Windows IP Helper directly for live
+//!   `InOctets` / `OutOctets` on active non-loopback, non-filter hardware adapters (like Wi-Fi 6
+//!   or Ethernet). Unlike `sysinfo::Networks`'s heuristic, this works cleanly even when VPN or
+//!   antivirus NDIS filter drivers are installed.
 
 use std::collections::HashMap;
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-
-use sysinfo::Networks;
 
 use crate::model::MeteringStatus;
 use crate::scanner::{ScannedApp, normalize_exe_id, prettify_app_name};
+use crate::wfp::is_process_elevated;
 
 /// Direction of a kernel TCP/UDP traffic event.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -43,7 +40,7 @@ pub struct MeterSample {
     pub per_app_deltas: HashMap<String, (u64, u64)>,
     /// Any newly resolved executables seen for the first time during this tick.
     pub newly_seen_apps: HashMap<String, ScannedApp>,
-    /// PC-wide `(down_bps, up_bps)` from adapter counters when ETW is not elevated.
+    /// PC-wide `(down_bps, up_bps)` from Win32 adapter counters when ETW is inactive.
     pub system_fallback_rates: Option<(u64, u64)>,
 }
 
@@ -112,50 +109,170 @@ pub fn parse_kernel_network_event(
     })
 }
 
-/// Manages real-time ETW traffic capture (when elevated) and system adapter fallback.
+/// Tracks PC-wide `(InOctets, OutOctets)` deltas using Windows IP Helper `GetIfTable2`.
+#[derive(Debug, Default)]
+pub struct AdapterCounter {
+    last_totals: Option<(u64, u64)>,
+}
+
+impl AdapterCounter {
+    pub fn new() -> Self {
+        Self {
+            last_totals: read_windows_adapter_totals(),
+        }
+    }
+
+    /// Reads current adapter byte totals and returns `(down_bps, up_bps)` since the last call.
+    pub fn sample_rates(&mut self, elapsed_secs: f64) -> (u64, u64) {
+        let Some((in_now, out_now)) = read_windows_adapter_totals() else {
+            return (0, 0);
+        };
+        let (down_delta, up_delta) = match self.last_totals {
+            Some((in_prev, out_prev)) => (
+                in_now.saturating_sub(in_prev),
+                out_now.saturating_sub(out_prev),
+            ),
+            None => (0, 0),
+        };
+        self.last_totals = Some((in_now, out_now));
+
+        let secs = elapsed_secs.max(0.1);
+        (
+            (down_delta as f64 / secs).round() as u64,
+            (up_delta as f64 / secs).round() as u64,
+        )
+    }
+}
+
+/// Sums `(InOctets, OutOctets)` across all active, non-loopback, non-filter Windows adapters.
+pub fn read_windows_adapter_totals() -> Option<(u64, u64)> {
+    #[cfg(windows)]
+    {
+        use std::ffi::c_void;
+        use windows::Win32::Foundation::ERROR_SUCCESS;
+        use windows::Win32::NetworkManagement::IpHelper::{
+            FreeMibTable, GetIfTable2, IF_TYPE_SOFTWARE_LOOPBACK, MIB_IF_TABLE2,
+        };
+        use windows::Win32::NetworkManagement::Ndis::IfOperStatusUp;
+
+        unsafe {
+            let mut table: *mut MIB_IF_TABLE2 = std::ptr::null_mut();
+            if GetIfTable2(&mut table) != ERROR_SUCCESS || table.is_null() {
+                return None;
+            }
+
+            let count = (*table).NumEntries as usize;
+            let rows_ptr = (*table).Table.as_ptr();
+
+            let mut hw_in = 0u64;
+            let mut hw_out = 0u64;
+            let mut hw_found = false;
+
+            let mut any_in = 0u64;
+            let mut any_out = 0u64;
+
+            for i in 0..count {
+                let row = &*rows_ptr.add(i);
+                if row.OperStatus != IfOperStatusUp || row.Type == IF_TYPE_SOFTWARE_LOOPBACK {
+                    continue;
+                }
+                let flags = row.InterfaceAndOperStatusFlags._bitfield;
+                let is_hardware = (flags & 0x01) != 0;
+                let is_filter = (flags & 0x02) != 0;
+                if is_filter {
+                    continue;
+                }
+
+                if is_hardware {
+                    hw_found = true;
+                    hw_in = hw_in.saturating_add(row.InOctets);
+                    hw_out = hw_out.saturating_add(row.OutOctets);
+                } else {
+                    any_in = any_in.saturating_add(row.InOctets);
+                    any_out = any_out.saturating_add(row.OutOctets);
+                }
+            }
+
+            FreeMibTable(table as *const c_void);
+
+            if hw_found {
+                Some((hw_in, hw_out))
+            } else {
+                Some((any_in, any_out))
+            }
+        }
+    }
+
+    #[cfg(not(windows))]
+    {
+        None
+    }
+}
+
+/// Manages real-time ETW traffic capture (when elevated) and direct `GetIfTable2` fallback.
 pub struct NetworkMeter {
     status: MeteringStatus,
     note: String,
     pid_counters: Arc<Mutex<HashMap<u32, (u64, u64)>>>,
+    consumer_alive: Arc<AtomicBool>,
     pid_cache: HashMap<u32, Option<ScannedApp>>,
-    networks: Networks,
+    adapter_counter: AdapterCounter,
     #[cfg(windows)]
     etw_session: Option<win_etw::EtwSessionHandle>,
 }
 
 impl NetworkMeter {
-    /// Attempts to start live Windows ETW kernel network tracing.
-    /// Never panics: if elevation is missing, falls back gracefully to adapter throughput.
+    /// Attempts to start live Windows ETW kernel network tracing when elevated.
+    /// Never panics: if elevation is missing, falls back cleanly to `GetIfTable2` adapter speeds.
     pub fn start() -> Self {
         let pid_counters: Arc<Mutex<HashMap<u32, (u64, u64)>>> =
             Arc::new(Mutex::new(HashMap::new()));
-        let networks = Networks::new_with_refreshed_list();
+        let consumer_alive = Arc::new(AtomicBool::new(false));
+        let adapter_counter = AdapterCounter::new();
 
         #[cfg(windows)]
         {
-            match win_etw::start_etw_session(Arc::clone(&pid_counters)) {
+            // Check elevation up front so an orphaned ETW session never fools a standard user
+            // process into thinking `ActiveEtw` succeeded (which would hide the UAC banner).
+            if !is_process_elevated() {
+                return Self {
+                    status: MeteringStatus::ElevationRequired,
+                    note: "Run Gauge as Administrator for per-app ETW tracking (showing live PC-wide speed)".to_string(),
+                    pid_counters,
+                    consumer_alive,
+                    pid_cache: HashMap::new(),
+                    adapter_counter,
+                    etw_session: None,
+                };
+            }
+
+            match win_etw::start_etw_session(Arc::clone(&pid_counters), Arc::clone(&consumer_alive))
+            {
                 Ok(handle) => Self {
                     status: MeteringStatus::ActiveEtw,
                     note: "Live per-app Windows ETW kernel network metering active".to_string(),
                     pid_counters,
+                    consumer_alive,
                     pid_cache: HashMap::new(),
-                    networks,
+                    adapter_counter,
                     etw_session: Some(handle),
                 },
                 Err(win_etw::EtwStartError::AccessDenied) => Self {
                     status: MeteringStatus::ElevationRequired,
-                    note: "Run Gauge as Administrator for live per-app ETW tracking (currently showing PC-wide speed)".to_string(),
+                    note: "Run Gauge as Administrator for per-app ETW tracking (showing live PC-wide speed)".to_string(),
                     pid_counters,
+                    consumer_alive,
                     pid_cache: HashMap::new(),
-                    networks,
+                    adapter_counter,
                     etw_session: None,
                 },
                 Err(win_etw::EtwStartError::Win32(code, msg)) => Self {
                     status: MeteringStatus::Error,
-                    note: format!("ETW unavailable ({msg}, code {code}); showing PC-wide speed"),
+                    note: format!("ETW unavailable ({msg}, code {code}); showing live PC-wide speed"),
                     pid_counters,
+                    consumer_alive,
                     pid_cache: HashMap::new(),
-                    networks,
+                    adapter_counter,
                     etw_session: None,
                 },
             }
@@ -167,8 +284,9 @@ impl NetworkMeter {
                 status: MeteringStatus::Idle,
                 note: "ETW metering is only available on Windows".to_string(),
                 pid_counters,
+                consumer_alive,
                 pid_cache: HashMap::new(),
-                networks,
+                adapter_counter,
             }
         }
     }
@@ -189,8 +307,9 @@ impl NetworkMeter {
     /// Drains all traffic observed since the last call.
     pub fn drain_tick(&mut self, elapsed_secs: f64) -> MeterSample {
         let mut sample = MeterSample::default();
+        let adapter_rates = self.adapter_counter.sample_rates(elapsed_secs);
 
-        if self.status == MeteringStatus::ActiveEtw {
+        if self.status == MeteringStatus::ActiveEtw && self.consumer_alive.load(Ordering::Relaxed) {
             let drained: HashMap<u32, (u64, u64)> = {
                 match self.pid_counters.lock() {
                     Ok(mut guard) => std::mem::take(&mut *guard),
@@ -215,23 +334,14 @@ impl NetworkMeter {
                         .or_insert(app);
                 }
             }
-        } else {
-            // Non-elevated fallback: measure PC-wide live throughput via network adapter counters.
-            self.networks.refresh(false);
-            let mut down_bytes = 0u64;
-            let mut up_bytes = 0u64;
-            for (iface_name, data) in self.networks.iter() {
-                let lower = iface_name.to_lowercase();
-                if lower.contains("loopback") {
-                    continue;
-                }
-                down_bytes = down_bytes.saturating_add(data.received());
-                up_bytes = up_bytes.saturating_add(data.transmitted());
+
+            // Provide adapter rates too so if ETW is momentarily between flushes or misses
+            // kernel-level tunnel traffic, the live speed indicator stays accurate.
+            if sample.per_app_deltas.is_empty() && (adapter_rates.0 > 0 || adapter_rates.1 > 0) {
+                sample.system_fallback_rates = Some(adapter_rates);
             }
-            let secs = elapsed_secs.max(0.1);
-            let down_bps = (down_bytes as f64 / secs).round() as u64;
-            let up_bps = (up_bytes as f64 / secs).round() as u64;
-            sample.system_fallback_rates = Some((down_bps, up_bps));
+        } else {
+            sample.system_fallback_rates = Some(adapter_rates);
         }
 
         sample
@@ -337,12 +447,11 @@ mod win_etw {
     use std::collections::HashMap;
     use std::ffi::c_void;
     use std::mem::size_of;
+    use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{Arc, Mutex};
     use std::thread::{self, JoinHandle};
 
-    use windows::Win32::Foundation::{
-        ERROR_ACCESS_DENIED, ERROR_ALREADY_EXISTS, ERROR_SUCCESS,
-    };
+    use windows::Win32::Foundation::{ERROR_ACCESS_DENIED, ERROR_ALREADY_EXISTS, ERROR_SUCCESS};
     use windows::Win32::System::Diagnostics::Etw::{
         CONTROLTRACE_HANDLE, CloseTrace, ControlTraceW, EVENT_RECORD, EVENT_TRACE_CONTROL_STOP,
         EVENT_TRACE_FLAG_NETWORK_TCPIP, EVENT_TRACE_LOGFILEW, EVENT_TRACE_PROPERTIES,
@@ -404,6 +513,7 @@ mod win_etw {
 
     pub fn start_etw_session(
         counters: Arc<Mutex<HashMap<u32, (u64, u64)>>>,
+        consumer_alive: Arc<AtomicBool>,
     ) -> Result<EtwSessionHandle, EtwStartError> {
         let session_name_wide: Vec<u16> = SESSION_NAME
             .encode_utf16()
@@ -439,8 +549,6 @@ mod win_etw {
             return Err(EtwStartError::Win32(start_err.0, "StartTraceW failed"));
         }
 
-        // Box an Arc pointer so the ETW C callback can increment our HashMap safely.
-        // We reclaim this Box right after ProcessTrace returns on the consumer thread.
         let ctx_ptr = Box::into_raw(Box::new(Arc::clone(&counters))) as *mut c_void;
 
         let mut logger_name_mut = session_name_wide.clone();
@@ -466,6 +574,8 @@ mod win_etw {
             return Err(EtwStartError::Win32(0, "OpenTraceW returned invalid handle"));
         }
 
+        consumer_alive.store(true, Ordering::Relaxed);
+        let alive_for_thread = Arc::clone(&consumer_alive);
         let raw_trace_val = trace_handle.Value;
         let ctx_addr = ctx_ptr as usize;
         let thread = thread::Builder::new()
@@ -476,11 +586,14 @@ mod win_etw {
                 };
                 unsafe {
                     let _ = ProcessTrace(&[handle], None, None);
-                    // Safe to reclaim after ProcessTrace exits: Windows will invoke no more callbacks.
+                    alive_for_thread.store(false, Ordering::Relaxed);
                     let _ = Box::from_raw(ctx_addr as *mut Arc<Mutex<HashMap<u32, (u64, u64)>>>);
                 }
             })
-            .map_err(|_| EtwStartError::Win32(0, "Failed to spawn ETW consumer thread"))?;
+            .map_err(|_| {
+                consumer_alive.store(false, Ordering::Relaxed);
+                EtwStartError::Win32(0, "Failed to spawn ETW consumer thread")
+            })?;
 
         Ok(EtwSessionHandle {
             session_name_wide,
@@ -493,7 +606,8 @@ mod win_etw {
 
     fn build_properties_buffer(session_name_wide: &[u16]) -> Vec<u8> {
         let name_bytes = session_name_wide.len() * size_of::<u16>();
-        let total_size = size_of::<EVENT_TRACE_PROPERTIES>() + name_bytes + 64;
+        let header_size = size_of::<EVENT_TRACE_PROPERTIES>();
+        let total_size = header_size + name_bytes + 64;
         let mut buf = vec![0u8; total_size];
 
         unsafe {
@@ -507,7 +621,15 @@ mod win_etw {
             props.FlushTimer = 1; // Flush every 1 second for responsive live rates
             props.LogFileMode = EVENT_TRACE_REAL_TIME_MODE | EVENT_TRACE_SYSTEM_LOGGER_MODE;
             props.EnableFlags = EVENT_TRACE_FLAG_NETWORK_TCPIP;
-            props.LoggerNameOffset = size_of::<EVENT_TRACE_PROPERTIES>() as u32;
+            props.LoggerNameOffset = header_size as u32;
+
+            // Copy the UTF-16 session name directly into the trailing buffer so
+            // ControlTraceW / StartTraceW always see the initialized logger name.
+            std::ptr::copy_nonoverlapping(
+                session_name_wide.as_ptr() as *const u8,
+                buf.as_mut_ptr().add(header_size),
+                name_bytes,
+            );
         }
 
         buf
@@ -526,15 +648,17 @@ mod win_etw {
         let provider = (guid.data1, guid.data2, guid.data3, guid.data4);
         let opcode = rec.EventHeader.EventDescriptor.Opcode;
         let header_pid = rec.EventHeader.ProcessId;
-        let user_data =
-            unsafe { std::slice::from_raw_parts(rec.UserData as *const u8, rec.UserDataLength as usize) };
+        let user_data = unsafe {
+            std::slice::from_raw_parts(rec.UserData as *const u8, rec.UserDataLength as usize)
+        };
 
         let Some(net_event) = parse_kernel_network_event(provider, opcode, header_pid, user_data)
         else {
             return;
         };
 
-        let counters_arc = unsafe { &*(rec.UserContext as *const Arc<Mutex<HashMap<u32, (u64, u64)>>>) };
+        let counters_arc =
+            unsafe { &*(rec.UserContext as *const Arc<Mutex<HashMap<u32, (u64, u64)>>>) };
         if let Ok(mut map) = counters_arc.lock() {
             let entry = map.entry(net_event.pid).or_insert((0, 0));
             match net_event.direction {
@@ -578,18 +702,28 @@ mod tests {
 
     #[test]
     fn parses_udp_events_and_ignores_unrelated_providers_or_opcodes() {
-        let udp_recv = parse_kernel_network_event(UDPIP_PROVIDER_DATA, 11, 100, &mof_payload(555, 512))
-            .expect("udp ipv4 recv");
+        let udp_recv =
+            parse_kernel_network_event(UDPIP_PROVIDER_DATA, 11, 100, &mof_payload(555, 512))
+                .expect("udp ipv4 recv");
         assert_eq!(udp_recv.direction, TrafficDirection::Download);
         assert_eq!(udp_recv.bytes, 512);
 
-        // Non-traffic opcode (e.g., TCP Connect = 12) should be ignored.
-        assert!(parse_kernel_network_event(TCPIP_PROVIDER_DATA, 12, 100, &mof_payload(555, 64)).is_none());
-        // Short buffer should be ignored safely.
-        assert!(parse_kernel_network_event(TCPIP_PROVIDER_DATA, 10, 100, &[1, 2, 3]).is_none());
-        // Unrelated provider GUID should be ignored.
         assert!(
-            parse_kernel_network_event((1, 2, 3, [0; 8]), 10, 100, &mof_payload(555, 512)).is_none()
+            parse_kernel_network_event(TCPIP_PROVIDER_DATA, 12, 100, &mof_payload(555, 64))
+                .is_none()
         );
+        assert!(parse_kernel_network_event(TCPIP_PROVIDER_DATA, 10, 100, &[1, 2, 3]).is_none());
+        assert!(
+            parse_kernel_network_event((1, 2, 3, [0; 8]), 10, 100, &mof_payload(555, 512))
+                .is_none()
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn reads_real_windows_adapter_totals_via_get_if_table2() {
+        let totals = read_windows_adapter_totals().expect("GetIfTable2 should succeed on Windows");
+        // Any active Windows machine should return non-negative adapter octets cleanly.
+        assert!(totals.0 > 0 || totals.1 > 0);
     }
 }

@@ -20,6 +20,47 @@
 
 use crate::model::FirewallMode;
 
+/// Returns `true` if the current Windows process is running with Administrator elevation.
+///
+/// Checking `TokenElevation` directly avoids subtle OS cases where `FwpmEngineOpen0`
+/// succeeds read-only or `StartTraceW` returns `ERROR_ALREADY_EXISTS` for a non-admin process.
+pub fn is_process_elevated() -> bool {
+    #[cfg(windows)]
+    {
+        use std::ffi::c_void;
+        use std::mem::size_of;
+        use windows::Win32::Foundation::{CloseHandle, HANDLE};
+        use windows::Win32::Security::{
+            GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation,
+        };
+        use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+
+        unsafe {
+            let mut token = HANDLE::default();
+            if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token).is_err() {
+                return false;
+            }
+            let mut elevation = TOKEN_ELEVATION::default();
+            let mut out_len = 0u32;
+            let ok = GetTokenInformation(
+                token,
+                TokenElevation,
+                Some(&mut elevation as *mut TOKEN_ELEVATION as *mut c_void),
+                size_of::<TOKEN_ELEVATION>() as u32,
+                &mut out_len,
+            )
+            .is_ok();
+            let _ = CloseHandle(token);
+            ok && elevation.TokenIsElevated != 0
+        }
+    }
+
+    #[cfg(not(windows))]
+    {
+        false
+    }
+}
+
 /// Runtime health of the OS packet-filtering backend.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FirewallBackendStatus {
@@ -286,6 +327,12 @@ mod win_wfp {
 
     impl DynamicWfpSession {
         pub fn open() -> Result<Self, WfpOpenError> {
+            // Check elevation up front: on Windows 10/11 `FwpmEngineOpen0` succeeds
+            // read-only for standard users and only fails later at `FwpmSubLayerAdd0`.
+            if !super::is_process_elevated() {
+                return Err(WfpOpenError::AccessDenied);
+            }
+
             let mut session_name = to_wide("Gauge Dynamic Firewall Session");
             let mut session_desc =
                 to_wide("Auto-cleaned dynamic WFP session managed by Gauge");
@@ -331,6 +378,12 @@ mod win_wfp {
             let sub_err = unsafe {
                 FwpmSubLayerAdd0(engine, &sublayer, PSECURITY_DESCRIPTOR::default())
             };
+            if sub_err == ERROR_ACCESS_DENIED.0 || sub_err == 0x8032_0001 {
+                unsafe {
+                    let _ = FwpmEngineClose0(engine);
+                }
+                return Err(WfpOpenError::AccessDenied);
+            }
             if sub_err != ERROR_SUCCESS.0 && sub_err != FWP_E_ALREADY_EXISTS {
                 unsafe {
                     let _ = FwpmEngineClose0(engine);

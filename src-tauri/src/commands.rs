@@ -9,19 +9,22 @@
 //!    Returning `Result<T, String>` lets Rust surface clean error messages to the UI.
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use gauge_core::{
     ActivityEntry, AppEntry, DailyUsagePoint, DataBudgetConfig, DataSaverPreset, FirewallMode,
     GaugeEngine, IconCache, ImportSummary, PendingAppPrompt, PresetApplyResult, RuleAction,
-    SystemOverview,
+    SystemOverview, run_short_speed_test,
 };
-use tauri::{AppHandle, Manager, State, Theme};
+use tauri::{AppHandle, Emitter, Manager, State, Theme};
 
 /// Shared state wrapper registered with `tauri::Builder::manage(...)`.
 pub struct AppState {
     pub engine: Arc<Mutex<GaugeEngine>>,
     pub icons: Mutex<IconCache>,
+    pub speedtest_running: Arc<AtomicBool>,
+    pub speedtest_cancel: Arc<AtomicBool>,
 }
 
 impl AppState {
@@ -29,6 +32,8 @@ impl AppState {
         Self {
             engine,
             icons: Mutex::new(IconCache::new()),
+            speedtest_running: Arc::new(AtomicBool::new(false)),
+            speedtest_cancel: Arc::new(AtomicBool::new(false)),
         }
     }
 }
@@ -216,6 +221,49 @@ pub fn resolve_app_prompt(
 ) -> Result<AppEntry, String> {
     let mut engine = state.engine.lock().map_err(|_| "Engine lock poisoned".to_string())?;
     engine.resolve_app_prompt(&app_id, action)
+}
+
+/// Starts a bounded 5-second (max 10 MB) download speed test on a background thread,
+/// streaming live `gauge:speedtest` progress events so data stays preserved.
+#[tauri::command]
+pub fn start_speed_test(
+    duration_secs: Option<u8>,
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    if state
+        .speedtest_running
+        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+        .is_err()
+    {
+        return Err("A speed test is already running.".to_string());
+    }
+
+    state.speedtest_cancel.store(false, Ordering::SeqCst);
+    let running_flag = Arc::clone(&state.speedtest_running);
+    let cancel_flag = Arc::clone(&state.speedtest_cancel);
+
+    std::thread::Builder::new()
+        .name("gauge-speedtest".to_string())
+        .spawn(move || {
+            let _ = run_short_speed_test(duration_secs, cancel_flag, |progress| {
+                let _ = app.emit("gauge:speedtest", &progress);
+            });
+            running_flag.store(false, Ordering::SeqCst);
+        })
+        .map_err(|e| {
+            state.speedtest_running.store(false, Ordering::SeqCst);
+            format!("Failed to start speed test thread: {e}")
+        })?;
+
+    Ok(())
+}
+
+/// Cancels an active 5-second speed test immediately.
+#[tauri::command]
+pub fn cancel_speed_test(state: State<'_, AppState>) -> Result<(), String> {
+    state.speedtest_cancel.store(true, Ordering::SeqCst);
+    Ok(())
 }
 
 /// Syncs the native Windows 11 title bar theme (`"dark"` | `"light"`) with the UI theme.

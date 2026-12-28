@@ -597,11 +597,12 @@ impl GaugeEngine {
             .values()
             .fold((0u64, 0u64), |(ad, au), (d, u)| (ad + d, au + u));
 
-        let (rate_down_bps, rate_up_bps) = if self.metering_status == MeteringStatus::ActiveEtw {
-            (etw_down, etw_up)
-        } else {
-            self.system_fallback_rates
-        };
+        let (rate_down_bps, rate_up_bps) =
+            if self.metering_status == MeteringStatus::ActiveEtw && (etw_down > 0 || etw_up > 0) {
+                (etw_down, etw_up)
+            } else {
+                self.system_fallback_rates
+            };
 
         SystemOverview {
             firewall_enabled: self.firewall_enabled,

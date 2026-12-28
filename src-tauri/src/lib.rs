@@ -168,6 +168,8 @@ pub fn run() {
             commands::set_prompt_new_apps,
             commands::list_pending_prompts,
             commands::resolve_app_prompt,
+            commands::start_speed_test,
+            commands::cancel_speed_test,
             commands::set_window_theme,
             commands::relaunch_as_admin,
         ])

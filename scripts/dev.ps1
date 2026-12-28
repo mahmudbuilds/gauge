@@ -1,16 +1,33 @@
-# Starts Gauge in desktop development mode directly via Vite + Cargo,
+﻿# Starts Gauge in desktop development mode directly via Vite + Cargo,
 # bypassing the JS `@tauri-apps/cli` N-API wrapper (which can exit silently under Bun on Windows).
 #
 # Usage (from C:\gauge):
-#   .\scripts\dev.ps1             # Live Vite HMR + Cargo debug app
+#   .\scripts\dev.ps1             # Live Vite HMR + Cargo debug app (standard user)
+#   .\scripts\dev.ps1 -Admin      # Launches elevated as Administrator (live ETW + live WFP blocking!)
 #   .\scripts\dev.ps1 -Embedded   # Pure Cargo using the prebuilt dist/ bundle (no Vite/Bun needed)
 
 param(
-    [switch]$Embedded
+    [switch]$Embedded,
+    [switch]$Admin
 )
 
 $ErrorActionPreference = "Stop"
 $repoRoot = Split-Path -Parent $PSScriptRoot
+
+# If -Admin was requested and this shell is not elevated yet, relaunch elevated cleanly.
+if ($Admin) {
+    $isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole(
+        [Security.Principal.WindowsBuiltInRole]::Administrator
+    )
+    if (-not $isAdmin) {
+        $argList = @("-NoExit", "-ExecutionPolicy", "Bypass", "-File", "`"$PSCommandPath`"")
+        if ($Embedded) { $argList += "-Embedded" }
+        Write-Host "Requesting Windows Administrator elevation for live ETW + WFP enforcement..." -ForegroundColor Cyan
+        Start-Process -FilePath "powershell.exe" -Verb RunAs -ArgumentList $argList
+        exit 0
+    }
+}
+
 Push-Location $repoRoot
 
 $viteProc = $null
@@ -67,7 +84,20 @@ try {
 
     # 3. Compile & launch the Tauri Rust app directly (loads http://localhost:1420 in debug mode)
     cargo run -p gauge
-    exit $LASTEXITCODE
+    $exitCode = $LASTEXITCODE
+
+    # 4. If the user clicked "Run as Administrator" inside Gauge, the non-elevated instance exits
+    #    while the newly elevated `gauge.exe` is still launching and needs Vite on localhost:1420!
+    Start-Sleep -Milliseconds 1200
+    $elevatedGauge = Get-Process -Name "gauge" -ErrorAction SilentlyContinue
+    if ($elevatedGauge) {
+        Write-Host "Elevated Gauge window is running — keeping Vite alive until Gauge closes (Ctrl+C to stop)..." -ForegroundColor Green
+        while (Get-Process -Name "gauge" -ErrorAction SilentlyContinue) {
+            Start-Sleep -Milliseconds 500
+        }
+    }
+
+    exit $exitCode
 } finally {
     if ($null -ne $viteProc -and -not $viteProc.HasExited) {
         Stop-Process -Id $viteProc.Id -Force -ErrorAction SilentlyContinue

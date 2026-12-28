@@ -12,6 +12,7 @@ pub mod meter;
 pub mod model;
 pub mod presets;
 pub mod scanner;
+pub mod speedtest;
 pub mod state;
 pub mod storage;
 pub mod wfp;
@@ -25,6 +26,9 @@ pub use model::{
 };
 pub use presets::{DataSaverPreset, PresetApplyResult};
 pub use scanner::{ProcessScanner, ScannedApp};
+pub use speedtest::{SpeedTestProgress, run_short_speed_test};
 pub use state::GaugeEngine;
 pub use storage::GaugeStore;
-pub use wfp::{FirewallBackendStatus, FirewallPolicyPlan, WfpController, WfpSyncReport};
+pub use wfp::{
+    FirewallBackendStatus, FirewallPolicyPlan, WfpController, WfpSyncReport, is_process_elevated,
+};
