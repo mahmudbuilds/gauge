@@ -1,43 +1,487 @@
 @import "tailwindcss";
 
+/* ---------- Tokens: ink on paper, or paper on ink. No hues. ---------- */
+
+:root {
+  color-scheme: dark;
+  --bg: #050505;
+  --surface: #0d0d0d;
+  --raised: #1b1b1b;
+  --line: rgb(255 255 255 / 0.1);
+  --line-strong: rgb(255 255 255 / 0.24);
+  --ink: #fafafa;
+  --mute: #a3a3a3;
+  --faint: #7f7f7f;
+  --glow: rgb(255 255 255 / 0.5);
+
+  --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+  --ease-spring: cubic-bezier(0.34, 1.36, 0.5, 1);
+}
+
+:root[data-theme="light"] {
+  color-scheme: light;
+  --bg: #f3f3f3;
+  --surface: #ffffff;
+  --raised: #e6e6e6;
+  --line: rgb(0 0 0 / 0.11);
+  --line-strong: rgb(0 0 0 / 0.28);
+  --ink: #0a0a0a;
+  --mute: #525252;
+  --faint: #6a6a6a;
+  --glow: rgb(0 0 0 / 0.55);
+}
+
+@theme inline {
+  --color-bg: var(--bg);
+  --color-surface: var(--surface);
+  --color-raised: var(--raised);
+  --color-line: var(--line);
+  --color-line-strong: var(--line-strong);
+  --color-ink: var(--ink);
+  --color-mute: var(--mute);
+  --color-faint: var(--faint);
+  --font-sans: "Geist Variable", "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+  --font-mono: "Geist Mono Variable", "Cascadia Mono", Consolas, monospace;
+}
+
 @layer base {
   :root {
-    color-scheme: light;
-    font-family: "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, sans-serif;
     font-size: 14px;
     line-height: 1.5;
   }
 
   body {
     margin: 0;
-    background-color: #f7f8fa;
-    color: #111827;
     overflow: hidden;
+    background: var(--bg);
+    color: var(--ink);
+    font-family: var(--font-sans);
+    -webkit-font-smoothing: antialiased;
+    user-select: none;
+  }
+
+  ::selection {
+    background: var(--ink);
+    color: var(--bg);
+  }
+
+  button:not(:disabled),
+  select {
+    cursor: pointer;
+  }
+
+  :focus-visible {
+    outline: 2px solid var(--ink);
+    outline-offset: 2px;
+  }
+
+  input[type="number"] {
+    appearance: textfield;
+  }
+  input::-webkit-outer-spin-button,
+  input::-webkit-inner-spin-button {
+    appearance: none;
+    margin: 0;
   }
 }
 
-.tabular-nums {
-  font-variant-numeric: tabular-nums;
-}
-
-/* Subtle native-feeling scrollbar */
 ::-webkit-scrollbar {
-  width: 8px;
-  height: 8px;
+  width: 10px;
 }
-
-::-webkit-scrollbar-track {
-  background: transparent;
-}
-
 ::-webkit-scrollbar-thumb {
-  background: #d5dbe3;
-  border-radius: 9999px;
-  border: 2px solid transparent;
+  background: var(--line-strong);
+  border: 3px solid transparent;
+  border-radius: 99px;
   background-clip: content-box;
 }
-
 ::-webkit-scrollbar-thumb:hover {
-  background: #b8c1ce;
-  background-clip: content-box;
+  background-color: var(--mute);
+}
+
+@layer components {
+  /* Diagonal hatching is the app's "stopped / over the line" signal. */
+  .hatch {
+    background-image: repeating-linear-gradient(
+      -45deg,
+      var(--line-strong) 0 1.5px,
+      transparent 1.5px 5px
+    );
+  }
+
+  /* ---------- Panels: the border lights up around the cursor ---------- */
+  .panel {
+    position: relative;
+    border-radius: 18px;
+    background: var(--surface);
+    box-shadow: inset 0 0 0 1px var(--line);
+  }
+  .panel::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    z-index: 3;
+    padding: 1px;
+    border-radius: inherit;
+    pointer-events: none;
+    background: radial-gradient(
+      260px circle at var(--mx, 50%) var(--my, 50%),
+      var(--glow),
+      transparent 70%
+    );
+    mask:
+      linear-gradient(#000 0 0) content-box exclude,
+      linear-gradient(#000 0 0);
+    opacity: 0;
+    transition: opacity 400ms;
+  }
+  .panel:hover::after {
+    opacity: 1;
+  }
+
+  /* ---------- Buttons: ink floods in from where the cursor enters ---------- */
+  .btn {
+    position: relative;
+    isolation: isolate;
+    overflow: hidden;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 7px;
+    height: 36px;
+    padding: 0 16px;
+    border-radius: 99px;
+    border: 1px solid var(--line-strong);
+    color: var(--ink);
+    font-size: 13px;
+    font-weight: 500;
+    white-space: nowrap;
+    transition:
+      color 260ms var(--ease-out),
+      border-color 260ms,
+      transform 320ms var(--ease-spring);
+  }
+  .btn::before {
+    content: "";
+    position: absolute;
+    z-index: -1;
+    left: var(--bx, 50%);
+    top: var(--by, 50%);
+    width: 230%;
+    aspect-ratio: 1;
+    border-radius: 50%;
+    background: var(--ink);
+    transform: translate(-50%, -50%) scale(0);
+    transition: transform 520ms var(--ease-out);
+  }
+  .btn:hover:not(:disabled) {
+    color: var(--bg);
+    border-color: var(--ink);
+  }
+  .btn:hover:not(:disabled)::before {
+    transform: translate(-50%, -50%) scale(1);
+  }
+  .btn:active:not(:disabled) {
+    transform: scale(0.95);
+  }
+  .btn:disabled {
+    opacity: 0.5;
+  }
+  .btn-solid {
+    background: var(--ink);
+    border-color: var(--ink);
+    color: var(--bg);
+  }
+  .btn-solid::before {
+    background: var(--bg);
+  }
+  .btn-solid:hover:not(:disabled) {
+    color: var(--ink);
+  }
+  .btn-icon {
+    width: 36px;
+    padding: 0;
+  }
+  .btn-sm {
+    height: 28px;
+    padding: 0 12px;
+    font-size: 12px;
+  }
+  .btn-sm.btn-icon {
+    width: 28px;
+    padding: 0;
+  }
+
+  /* ---------- Segmented controls: the pill inverts whatever it crosses ---------- */
+  .seg {
+    position: relative;
+    isolation: isolate;
+    display: grid;
+    grid-auto-flow: column;
+    grid-auto-columns: 1fr;
+    padding: 3px;
+    border-radius: 99px;
+    background: var(--surface);
+    box-shadow: inset 0 0 0 1px var(--line);
+  }
+  .seg-pill {
+    position: absolute;
+    pointer-events: none;
+    inset: 3px auto 3px 3px;
+    border-radius: inherit;
+    transition: transform 460ms var(--ease-spring);
+  }
+  .seg-pill[data-tone="invert"] {
+    z-index: 2;
+    background: #fff;
+    mix-blend-mode: difference;
+  }
+  .seg-pill[data-tone="soft"] {
+    background: var(--raised);
+  }
+  .seg-pill[data-tone="hatch"] {
+    box-shadow: inset 0 0 0 1px var(--ink);
+  }
+  .seg > button {
+    position: relative;
+    z-index: 1;
+    border-radius: 99px;
+    color: var(--mute);
+    font-weight: 500;
+    white-space: nowrap;
+    transition: color 200ms;
+  }
+  .seg > button:hover,
+  .seg > button[data-active="true"] {
+    color: var(--ink);
+  }
+
+  /* ---------- Switch ---------- */
+  .switch-track {
+    position: relative;
+    flex-shrink: 0;
+    width: 40px;
+    height: 22px;
+    border-radius: 99px;
+    box-shadow: inset 0 0 0 1px var(--line-strong);
+    transition: background-color 300ms;
+  }
+  .switch-track::after {
+    content: "";
+    position: absolute;
+    top: 4px;
+    left: 4px;
+    width: 14px;
+    height: 14px;
+    border-radius: 99px;
+    background: var(--mute);
+    transition:
+      transform 420ms var(--ease-spring),
+      background-color 300ms;
+  }
+  [aria-checked="true"] > .switch-track {
+    background: var(--ink);
+  }
+  [aria-checked="true"] > .switch-track::after {
+    transform: translateX(18px);
+    background: var(--bg);
+  }
+  [role="switch"]:active > .switch-track::after {
+    scale: 1.2 0.9;
+  }
+
+  /* ---------- Blocked names get struck through, left to right ---------- */
+  .strike {
+    background: linear-gradient(currentColor, currentColor) no-repeat 0 54% / 0% 1.5px;
+    transition:
+      background-size 420ms var(--ease-out),
+      color 300ms;
+  }
+  .strike[data-on="true"] {
+    background-size: 100% 1.5px;
+    color: var(--faint);
+  }
+
+  .row {
+    position: relative;
+    height: 64px;
+    transition: background-color 200ms;
+  }
+  .row::before {
+    content: "";
+    position: absolute;
+    left: 0;
+    top: 14px;
+    bottom: 14px;
+    width: 3px;
+    border-radius: 0 3px 3px 0;
+    background: var(--ink);
+    transform: scaleY(0);
+    transition: transform 320ms var(--ease-out);
+  }
+  .row:hover {
+    background: color-mix(in srgb, var(--ink) 4%, transparent);
+  }
+  .row:hover::before {
+    transform: scaleY(1);
+  }
+  .row + .row {
+    border-top: 1px solid var(--line);
+  }
+
+  /* ---------- Rolling digits ---------- */
+  .roll {
+    display: inline-flex;
+    font-variant-numeric: tabular-nums;
+    line-height: 1.1;
+  }
+  .roll-cell {
+    height: 1.1em;
+    /* Clip vertically only: tight tracking would shave the digits' sides. */
+    overflow: visible clip;
+  }
+  .roll-col {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    transition: transform 700ms var(--ease-out);
+  }
+
+  /* ---------- Dial ticks ---------- */
+  .tick {
+    /* Opaque on purpose: translucent rotated strokes render speckled. */
+    stroke: color-mix(in srgb, var(--ink) 24%, var(--surface));
+    transition: stroke 260ms;
+  }
+  .tick[data-on="true"] {
+    stroke: var(--ink);
+  }
+
+  .bar-grow {
+    transform-origin: bottom;
+    animation: grow 800ms var(--ease-out) backwards;
+  }
+}
+
+/* ---------- Motion ---------- */
+
+@utility rise {
+  animation: rise 640ms var(--ease-out) backwards;
+  animation-delay: calc(var(--i, 0) * 45ms);
+}
+
+@keyframes rise {
+  from {
+    opacity: 0;
+    transform: translateY(16px);
+  }
+}
+@keyframes grow {
+  from {
+    transform: scaleY(0);
+  }
+}
+@keyframes drain {
+  to {
+    transform: scaleX(0);
+  }
+}
+@keyframes eq {
+  0%,
+  100% {
+    transform: scaleY(0.3);
+  }
+  50% {
+    transform: scaleY(1);
+  }
+}
+@keyframes boot-tick {
+  0%,
+  100% {
+    opacity: 0.12;
+  }
+  30% {
+    opacity: 1;
+  }
+}
+@keyframes swap {
+  from {
+    opacity: 0;
+    transform: translateY(60%);
+  }
+}
+
+.eq > i {
+  display: block;
+  width: 2px;
+  height: 100%;
+  background: currentColor;
+  transform-origin: bottom;
+  animation: eq 900ms ease-in-out infinite;
+}
+.eq > i:nth-child(2) {
+  animation-delay: -300ms;
+}
+.eq > i:nth-child(3) {
+  animation-delay: -620ms;
+}
+.swap {
+  animation: swap 320ms var(--ease-out);
+}
+
+/* View transitions. `data-vt` on <html> picks which one is running. */
+[data-vt="page"] .page {
+  view-transition-name: page;
+}
+/* Let clicks through mid-transition so fast navigation never feels stuck. */
+::view-transition {
+  pointer-events: none;
+}
+::view-transition-old(root),
+::view-transition-new(root) {
+  animation: none;
+  mix-blend-mode: normal;
+}
+[data-vt="page"]::view-transition-old(root) {
+  display: none;
+}
+::view-transition-old(page) {
+  animation: page-out 220ms cubic-bezier(0.4, 0, 1, 1) both;
+}
+::view-transition-new(page) {
+  animation: page-in 520ms var(--ease-out) both;
+}
+@keyframes page-out {
+  to {
+    opacity: 0;
+    filter: blur(6px);
+    transform: translateX(calc(var(--dir, 1) * -48px)) scale(0.985);
+  }
+}
+@keyframes page-in {
+  from {
+    opacity: 0;
+    filter: blur(6px);
+    transform: translateX(calc(var(--dir, 1) * 72px));
+  }
+}
+[data-vt="theme"] *,
+[data-vt="theme"] *::before,
+[data-vt="theme"] *::after {
+  transition: none !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 1ms !important;
+    animation-delay: 0ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 1ms !important;
+    transition-delay: 0ms !important;
+  }
+  /* This one is a countdown, not decoration. */
+  .drain {
+    animation-duration: 4s !important;
+  }
 }
