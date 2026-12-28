@@ -8,7 +8,9 @@ export type RuleAction = "inherit" | "allow" | "block";
 
 export type EngineStage = "preview" | "activeWfp";
 
-export type ActivityKind = "ruleChange" | "modeChange" | "budgetChange" | "system";
+export type MeteringStatus = "activeEtw" | "elevationRequired" | "idle" | "error";
+
+export type ActivityKind = "ruleChange" | "modeChange" | "budgetChange" | "alert" | "system";
 
 export interface AppEntry {
   id: string;
@@ -37,13 +39,30 @@ export interface SystemOverview {
   firewallEnabled: boolean;
   firewallMode: FirewallMode;
   engineStage: EngineStage;
+  meteringStatus: MeteringStatus;
+  meteringNote: string;
+  dbPath: string | null;
   totalApps: number;
   runningApps: number;
   blockedApps: number;
   allowedApps: number;
   customRulesCount: number;
   totalBytesToday: number;
+  totalBytesMonth: number;
+  rateDownBps: number;
+  rateUpBps: number;
   budget: DataBudgetConfig;
+}
+
+export interface TrafficTick {
+  overview: SystemOverview;
+  apps: AppEntry[];
+}
+
+export interface DailyUsagePoint {
+  date: string;
+  downloadBytes: number;
+  uploadBytes: number;
 }
 
 export interface ActivityEntry {
