@@ -14,7 +14,7 @@ import {
   stagger,
 } from "../components/ui";
 import { useFlip } from "../lib/motion";
-import type { AppEntry, FirewallMode, RuleAction, SystemOverview } from "../types";
+import type { AppEntry, FirewallMode, RuleAction, SpeedTestProgress, SystemOverview } from "../types";
 
 const GB = 1024 ** 3;
 
@@ -36,6 +36,9 @@ export function OverviewView({
   apps,
   samples,
   theme,
+  speedTest,
+  onStartSpeedTest,
+  onCancelSpeedTest,
   onModeChange,
   onRuleChange,
   onOpenApps,
@@ -45,6 +48,9 @@ export function OverviewView({
   apps: AppEntry[];
   samples: TrafficSample[];
   theme: Theme;
+  speedTest: SpeedTestProgress | null;
+  onStartSpeedTest: () => void;
+  onCancelSpeedTest: () => void;
   onModeChange: (mode: FirewallMode) => void;
   onRuleChange: (id: string, action: RuleAction) => void;
   onOpenApps: () => void;
@@ -53,7 +59,12 @@ export function OverviewView({
   const { budget } = overview;
   const dailyPct = percentOf(overview.totalBytesToday, budget.dailyCapGb * GB);
   const monthlyPct = percentOf(overview.totalBytesMonth, budget.monthlyCapGb * GB);
-  const [speed, speedUnit] = formatSpeed(overview.rateDownBps).split(" ");
+  const displayDownBps =
+    speedTest?.running && speedTest.downloadBps > 0 ? speedTest.downloadBps : overview.rateDownBps;
+  const [speed, speedUnit] = formatSpeed(displayDownBps).split(" ");
+  const remainingSecs = speedTest?.running
+    ? Math.max(0, Math.ceil((speedTest.maxDurationMs - speedTest.elapsedMs) / 1000))
+    : 0;
   const topApps = apps.slice(0, 8);
   const listRef = useFlip<HTMLDivElement>(topApps.map((app) => app.id).join("|"));
   const modeIndex = MODES.findIndex((mode) => mode.key === overview.firewallMode);
@@ -64,9 +75,35 @@ export function OverviewView({
 
       <div className="grid grid-cols-[minmax(0,1.75fr)_minmax(0,1fr)] gap-4">
         <section className="panel panel-glow rise flex min-h-[340px] flex-col overflow-hidden" style={stagger(0)}>
-          <div className="flex items-start justify-between px-6 pt-5">
-            <h2 className="text-[13px] text-mute">Downloading now</h2>
-            <span className="text-[13px] text-faint">Last 60 seconds</span>
+          <div className="flex items-center justify-between gap-3 px-6 pt-5">
+            <div className="flex items-center gap-3">
+              <h2 className="text-[13px] text-mute">
+                {speedTest?.running ? "Testing speed (5s cap)" : "Downloading now"}
+              </h2>
+              {speedTest && !speedTest.running && !speedTest.error && speedTest.bytesDownloaded > 0 && (
+                <span className="font-mono text-[12px] text-faint">
+                  Last 5s test: {formatSpeed(speedTest.downloadBps)}
+                  {speedTest.latencyMs !== null ? ` · ${speedTest.latencyMs} ms` : ""}
+                  {` · ${formatBytes(speedTest.bytesDownloaded)} used`}
+                </span>
+              )}
+              {speedTest?.error && (
+                <span className="text-[12px] text-mute">{speedTest.error}</span>
+              )}
+            </div>
+            <div className="flex items-center gap-3">
+              <button
+                type="button"
+                className="btn btn-sm"
+                onClick={speedTest?.running ? onCancelSpeedTest : onStartSpeedTest}
+                title="Runs a 5-second (max 10 MB) download test and stops automatically to preserve data"
+              >
+                {speedTest?.running
+                  ? `Stop (${remainingSecs}s · ${formatBytes(speedTest.bytesDownloaded)})`
+                  : "Test 5s"}
+              </button>
+              <span className="text-[13px] text-faint">Last 60 seconds</span>
+            </div>
           </div>
           <div className="flex items-end justify-between px-6 pt-1">
             <div className="flex items-baseline gap-2.5">

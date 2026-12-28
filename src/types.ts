@@ -109,3 +109,14 @@ export interface PendingAppPrompt {
   firstSeenMs: number;
   bytesObserved: number;
 }
+
+export interface SpeedTestProgress {
+  running: boolean;
+  elapsedMs: number;
+  maxDurationMs: number;
+  bytesDownloaded: number;
+  downloadBps: number;
+  latencyMs: number | null;
+  cancelled: boolean;
+  error: string | null;
+}

@@ -12,6 +12,7 @@ import type {
   PendingAppPrompt,
   PresetApplyResult,
   RuleAction,
+  SpeedTestProgress,
   SystemOverview,
   TrafficTick,
 } from "./types";
@@ -58,6 +59,10 @@ export const gaugeApi = {
     listen<PendingAppPrompt>("gauge:new-app", (event) => handler(event.payload)),
   /** Match the native title bar to the app theme. */
   setWindowTheme: (theme: "dark" | "light") => invoke<void>("set_window_theme", { theme }),
+  startSpeedTest: (durationSecs = 5) => invoke<void>("start_speed_test", { durationSecs }),
+  cancelSpeedTest: () => invoke<void>("cancel_speed_test"),
+  onSpeedTest: (handler: (progress: SpeedTestProgress) => void): Promise<UnlistenFn> =>
+    listen<SpeedTestProgress>("gauge:speedtest", (event) => handler(event.payload)),
   revealInFolder: (path: string) => revealItemInDir(path),
   onTrafficTick: (handler: (tick: TrafficTick) => void): Promise<UnlistenFn> =>
     listen<TrafficTick>("gauge:tick", (event) => handler(event.payload)),

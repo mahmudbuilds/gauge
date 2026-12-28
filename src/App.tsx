@@ -20,6 +20,7 @@ import type {
   FirewallMode,
   PendingAppPrompt,
   RuleAction,
+  SpeedTestProgress,
   SystemOverview,
 } from "./types";
 import { ActivityView } from "./views/ActivityView";
@@ -105,6 +106,7 @@ export default function App() {
 
   const [presets, setPresets] = useState<DataSaverPreset[]>([]);
   const [prompts, setPrompts] = useState<PendingAppPrompt[]>([]);
+  const [speedTest, setSpeedTest] = useState<SpeedTestProgress | null>(null);
   const [toasts, setToasts] = useState<Toast[]>([]);
   const nextToastId = useRef(1);
   const [overlay, setOverlay] = useState<Overlay>(null);
@@ -180,9 +182,12 @@ export default function App() {
     const subscription = gaugeApi.onNewApp((prompt) =>
       setPrompts((prev) => [...prev.filter((p) => p.appId !== prompt.appId), prompt]),
     );
+    const speedSub = gaugeApi.onSpeedTest(setSpeedTest);
     subscription.catch(() => {});
+    speedSub.catch(() => {});
     return () => {
       void subscription.then((unlisten) => unlisten()).catch(() => {});
+      void speedSub.then((unlisten) => unlisten()).catch(() => {});
     };
   }, []);
 
@@ -347,6 +352,23 @@ export default function App() {
     setEditingCapId(null);
     setCapDraft("");
   });
+
+  const handleStartSpeedTest = async () => {
+    setError(null);
+    try {
+      await gaugeApi.startSpeedTest(5);
+    } catch (err) {
+      setError(messageOf(err));
+    }
+  };
+
+  const handleCancelSpeedTest = async () => {
+    try {
+      await gaugeApi.cancelSpeedTest();
+    } catch {
+      // Ignore if test already stopped.
+    }
+  };
 
   const handleTogglePreset = async (
     preset: DataSaverPreset,
@@ -583,11 +605,12 @@ export default function App() {
             </Notice>
           )}
 
-          {overview?.meteringStatus === "elevationRequired" && (
+          {(overview?.meteringStatus === "elevationRequired" ||
+            (overview && overview.engineStage !== "activeWfp")) && (
             <Notice>
               <span className="min-w-0 flex-1">
-                Nothing is blocked yet. Gauge needs Administrator rights to enforce rules and measure
-                each app.
+                Protection is not enforced yet. Gauge needs Administrator rights to block apps with
+                Windows Filtering Platform and measure per-app traffic.
               </span>
               <button
                 type="button"
@@ -624,6 +647,9 @@ export default function App() {
               apps={apps}
               samples={samples}
               theme={theme}
+              speedTest={speedTest}
+              onStartSpeedTest={handleStartSpeedTest}
+              onCancelSpeedTest={handleCancelSpeedTest}
               onModeChange={handleModeChange}
               onRuleChange={handleRuleChange}
               onOpenApps={() => goTo("apps")}
