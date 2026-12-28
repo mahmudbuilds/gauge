@@ -4,8 +4,8 @@
 
 Gauge is designed as a clean, reliable alternative to `simplewall` — pairing per-application network control with built-in daily/monthly data budgeting so you can stop background apps from quietly burning through your bandwidth or mobile hotspot.
 
-> **Project Status — Phase 2 (Live Data Metering & Persistence)**
-> Gauge now tracks real-time per-app TCP/UDP traffic via **Windows ETW** (with automatic PC-wide adapter fallback and one-click Administrator elevation), persists rules, budgets, and daily/monthly history in local **SQLite**, and streams live speeds to the UI every second over Tauri events. Real packet blocking via **Windows Filtering Platform (WFP)** connects next in Phase 3.
+> **Project Status — Phase 3 (Live WFP Firewall Enforcement & Data Saver Presets)**
+> Gauge now enforces per-application rules at the Windows network layer via a crash-safe **Windows Filtering Platform (WFP)** dynamic session (auto-cleaned by Windows if the app ever closes or crashes), auto-blocks apps that cross their daily MB cap when enabled, tracks real-time per-app traffic via **Windows ETW**, persists rules and history in local **SQLite**, and includes one-click **Data Saver presets**. Interactive *"New app wants internet"* prompts and an optional Windows Background Service come next in Phase 4.
 
 ---
 
@@ -36,8 +36,8 @@ Gauge is organized as a **Cargo workspace** so core OS and domain logic stays co
                                │  Rust workspace dependency
 ┌──────────────────────────────▼──────────────────────────────┐
 │  Core Engine (crates/gauge-core/) — Pure Rust Crate         │
-│  Process Scanner (sysinfo) · Rule & Budget State Machine    │
-│  ETW Network Meter + SQLite (Phase 2) · [Phase 3] WFP       │
+│  Process Scanner · ETW Network Meter · SQLite Persistence   │
+│  WFP Dynamic Firewall (Phase 3) · Data Saver Presets        │
 └─────────────────────────────────────────────────────────────┘
 ```
 
@@ -53,7 +53,9 @@ gauge/
 │           ├── scanner.rs     # Live Windows process discovery grouped by normalized .exe path
 │           ├── storage.rs     # Local SQLite persistence for rules, budgets & daily usage
 │           ├── meter.rs       # Windows ETW kernel network meter + non-elevated adapter fallback
-│           └── state.rs       # GaugeEngine state machine, alerts, rollover & unit tests
+│           ├── wfp.rs         # Crash-safe dynamic Windows Filtering Platform (WFP) controller
+│           ├── presets.rs     # Curated one-click Data Saver presets (telemetry, updaters, sync, games)
+│           └── state.rs       # GaugeEngine state machine, alerts, cap enforcement & unit tests
 ├── src-tauri/                 # Thin Tauri v2 Windows host
 │   ├── tauri.conf.json        # Window configuration & bundle settings
 │   └── src/
@@ -135,9 +137,10 @@ bun run build
   - Real-time TCP/UDP byte accounting via Windows **ETW** (`GaugeNetworkMonitor` system logger) with non-elevated PC-wide adapter fallback and one-click UAC elevation
   - Live upload/download speeds pushed to the UI every second via `gauge:tick` Tauri events
   - Local **SQLite** database (`%LOCALAPPDATA%\Gauge\gauge.db`) with midnight rollover and a 7-day usage history chart
-- [ ] **Phase 3 — Real Firewall Enforcement (WFP)**
-  - Per-app packet filtering using **Windows Filtering Platform (WFP)** dynamic sessions
-  - One-click Data Saver presets (block background updaters & telemetry)
+- [x] **Phase 3 — Real Firewall Enforcement (WFP)**
+  - Per-app outbound & inbound (IPv4 + IPv6) filtering using **Windows Filtering Platform (WFP)** dynamic sessions with loopback bypass, atomic transactions, and automatic kernel cleanup on exit/crash
+  - Automatic WFP enforcement for per-app daily MB caps (`autoBlockOnCap`) with midnight auto-unblock
+  - One-click **Data Saver presets** (`telemetry`, `updaters`, `cloud-sync`, `game-launchers`) exposed via `list_presets` / `apply_preset`
 - [ ] **Phase 4 — Active Enforcement, Prompts & Service Split**
   - Data budget warnings (80%) and optional automatic blocking at 100%
   - Interactive *"New app wants internet access"* notifications
