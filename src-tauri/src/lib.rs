@@ -7,7 +7,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use commands::AppState;
-use gauge_core::{GaugeEngine, GaugeStore, NetworkMeter};
+use gauge_core::{GaugeEngine, GaugeStore, NetworkMeter, WfpController};
 use tauri::{
     Emitter, Manager, RunEvent,
     menu::{Menu, MenuItem},
@@ -33,6 +33,10 @@ pub fn run() {
             // 2. Start live Windows ETW network meter (or adapter fallback if not elevated)
             let mut meter = NetworkMeter::start();
             engine.set_metering_status(meter.status(), meter.note());
+
+            // 3. Open crash-safe dynamic WFP firewall session (or Preview mode if not elevated)
+            let wfp = WfpController::open_live();
+            engine.attach_wfp(wfp);
 
             let shared_engine = Arc::new(Mutex::new(engine));
             app.manage(AppState(Arc::clone(&shared_engine)));
@@ -141,14 +145,21 @@ pub fn run() {
             commands::panic_reset,
             commands::list_activity,
             commands::get_daily_history,
+            commands::list_presets,
+            commands::apply_preset,
             commands::relaunch_as_admin,
         ])
         .build(tauri::generate_context!())
         .expect("error while building Gauge");
 
-    app.run(move |_app_handle, event| {
+    app.run(move |app_handle, event| {
         if matches!(event, RunEvent::Exit) {
             stop_for_exit.store(true, Ordering::Relaxed);
+            if let Some(state) = app_handle.try_state::<AppState>() {
+                if let Ok(mut engine) = state.0.lock() {
+                    engine.shutdown_wfp();
+                }
+            }
         }
     });
 }

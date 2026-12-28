@@ -11,8 +11,8 @@
 use std::sync::{Arc, Mutex};
 
 use gauge_core::{
-    ActivityEntry, AppEntry, DailyUsagePoint, DataBudgetConfig, FirewallMode, GaugeEngine,
-    RuleAction, SystemOverview,
+    ActivityEntry, AppEntry, DailyUsagePoint, DataBudgetConfig, DataSaverPreset, FirewallMode,
+    GaugeEngine, PresetApplyResult, RuleAction, SystemOverview,
 };
 use tauri::{AppHandle, State};
 
@@ -104,6 +104,22 @@ pub fn get_daily_history(
 ) -> Result<Vec<DailyUsagePoint>, String> {
     let engine = state.0.lock().map_err(|_| "Engine lock poisoned".to_string())?;
     Ok(engine.daily_history(days.unwrap_or(7)))
+}
+
+#[tauri::command]
+pub fn list_presets(state: State<'_, AppState>) -> Result<Vec<DataSaverPreset>, String> {
+    let engine = state.0.lock().map_err(|_| "Engine lock poisoned".to_string())?;
+    Ok(engine.list_presets())
+}
+
+#[tauri::command]
+pub fn apply_preset(
+    preset_id: String,
+    block: bool,
+    state: State<'_, AppState>,
+) -> Result<PresetApplyResult, String> {
+    let mut engine = state.0.lock().map_err(|_| "Engine lock poisoned".to_string())?;
+    engine.apply_preset(&preset_id, block)
 }
 
 /// Relaunches Gauge with Windows UAC elevation ("Run as Administrator") so
