@@ -1,11 +1,16 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import { revealItemInDir } from "@tauri-apps/plugin-opener";
 import type {
   ActivityEntry,
   AppEntry,
+  ConfigImportResult,
   DailyUsagePoint,
   DataBudgetConfig,
+  DataSaverPreset,
   FirewallMode,
+  PendingAppPrompt,
+  PresetApplyResult,
   RuleAction,
   SystemOverview,
   TrafficTick,
@@ -37,6 +42,23 @@ export const gaugeApi = {
   listActivity: () => invoke<ActivityEntry[]>("list_activity"),
   getDailyHistory: (days = 7) => invoke<DailyUsagePoint[]>("get_daily_history", { days }),
   relaunchAsAdmin: () => invoke<void>("relaunch_as_admin"),
+  listPresets: () => invoke<DataSaverPreset[]>("list_presets"),
+  applyPreset: (presetId: string, block: boolean) =>
+    invoke<PresetApplyResult>("apply_preset", { presetId, block }),
+  /** App id -> PNG data URL. Apps without an icon are left out. */
+  getAppIcons: (ids: string[]) => invoke<Record<string, string>>("get_app_icons", { ids }),
+  exportConfig: () => invoke<string>("export_config_json"),
+  importConfig: (json: string) => invoke<ConfigImportResult>("import_config_json", { json }),
+  setPromptNewApps: (enabled: boolean) =>
+    invoke<SystemOverview>("set_prompt_new_apps", { enabled }),
+  listPendingPrompts: () => invoke<PendingAppPrompt[]>("list_pending_prompts"),
+  resolveAppPrompt: (appId: string, action: RuleAction) =>
+    invoke<AppEntry>("resolve_app_prompt", { appId, action }),
+  onNewApp: (handler: (prompt: PendingAppPrompt) => void): Promise<UnlistenFn> =>
+    listen<PendingAppPrompt>("gauge:new-app", (event) => handler(event.payload)),
+  /** Match the native title bar to the app theme. */
+  setWindowTheme: (theme: "dark" | "light") => invoke<void>("set_window_theme", { theme }),
+  revealInFolder: (path: string) => revealItemInDir(path),
   onTrafficTick: (handler: (tick: TrafficTick) => void): Promise<UnlistenFn> =>
     listen<TrafficTick>("gauge:tick", (event) => handler(event.payload)),
 };

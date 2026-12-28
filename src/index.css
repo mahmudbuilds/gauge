@@ -65,9 +65,14 @@
     color: var(--bg);
   }
 
-  button:not(:disabled),
+  /* Native Windows controls keep the arrow cursor. */
+  button,
   select {
-    cursor: pointer;
+    cursor: default;
+  }
+
+  img {
+    -webkit-user-drag: none;
   }
 
   :focus-visible {
@@ -108,14 +113,15 @@
     );
   }
 
-  /* ---------- Panels: the border lights up around the cursor ---------- */
+  /* ---------- Panels. `.panel-glow` lights the border around the cursor;
+     keep it off long lists, where it would repaint the whole list ---------- */
   .panel {
     position: relative;
     border-radius: 18px;
     background: var(--surface);
     box-shadow: inset 0 0 0 1px var(--line);
   }
-  .panel::after {
+  .panel-glow::after {
     content: "";
     position: absolute;
     inset: 0;
@@ -134,7 +140,7 @@
     opacity: 0;
     transition: opacity 400ms;
   }
-  .panel:hover::after {
+  .panel-glow:hover::after {
     opacity: 1;
   }
 
@@ -228,12 +234,19 @@
     pointer-events: none;
     inset: 3px auto 3px 3px;
     border-radius: inherit;
-    transition: transform 460ms var(--ease-spring);
+    transition: transform 260ms var(--ease-out);
   }
   .seg-pill[data-tone="invert"] {
     z-index: 2;
     background: #fff;
     mix-blend-mode: difference;
+  }
+  /* Same look without blending, for the many selectors in app rows. */
+  .seg-pill[data-tone="solid"] {
+    background: var(--ink);
+  }
+  .seg-pill[data-tone="solid"] ~ button[data-active="true"] {
+    color: var(--bg);
   }
   .seg-pill[data-tone="soft"] {
     background: var(--raised);
@@ -324,8 +337,98 @@
   .row:hover::before {
     transform: scaleY(1);
   }
+  /* Placed by index, so a changed sort order glides instead of jumping. */
+  .row-abs {
+    position: absolute;
+    inset: 0 0 auto;
+    transition:
+      background-color 200ms,
+      transform 380ms var(--ease-out);
+  }
   .row + .row {
     border-top: 1px solid var(--line);
+  }
+
+  /* ---------- App icons: greyscale at rest, real colours on hover ---------- */
+  .app-icon {
+    filter: grayscale(1);
+    transition:
+      filter 300ms,
+      opacity 300ms;
+    animation: icon-in 400ms var(--ease-out);
+  }
+  .app-icon[data-dim="true"] {
+    opacity: 0.45;
+  }
+  :is(.row, [role="option"], .sheet, section[aria-label="New app"]):hover .app-icon,
+  [aria-selected="true"] .app-icon {
+    filter: none;
+    opacity: 1;
+  }
+
+  /* ---------- Dialogs ---------- */
+  .dialog {
+    position: fixed;
+    padding: 0;
+    max-width: none;
+    max-height: none;
+    overflow: hidden auto;
+    color: var(--ink);
+    background: var(--surface);
+    transition:
+      transform 480ms var(--ease-out),
+      opacity 280ms,
+      display 480ms allow-discrete,
+      overlay 480ms allow-discrete;
+  }
+  .dialog::backdrop {
+    background: rgb(0 0 0 / 0.5);
+    opacity: 0;
+    transition:
+      opacity 360ms,
+      display 480ms allow-discrete,
+      overlay 480ms allow-discrete;
+  }
+  .dialog[open]::backdrop {
+    opacity: 1;
+  }
+  .sheet {
+    inset: 0 0 0 auto;
+    margin: 0;
+    width: 400px;
+    height: 100dvh;
+    border: 0;
+    border-left: 1px solid var(--line-strong);
+    transform: translateX(100%);
+  }
+  .palette {
+    inset: 14vh 0 auto;
+    margin: 0 auto;
+    width: 560px;
+    border: 1px solid var(--line-strong);
+    border-radius: 20px;
+    opacity: 0;
+    transform: translateY(-14px) scale(0.96);
+  }
+  .dialog[open] {
+    opacity: 1;
+    transform: none;
+  }
+  @starting-style {
+    .dialog[open]::backdrop {
+      opacity: 0;
+    }
+    .sheet[open] {
+      transform: translateX(100%);
+    }
+    .palette[open] {
+      opacity: 0;
+      transform: translateY(-14px) scale(0.96);
+    }
+  }
+
+  .toast-in {
+    animation: toast-in 520ms var(--ease-spring);
   }
 
   /* ---------- Rolling digits ---------- */
@@ -343,7 +446,7 @@
     display: flex;
     flex-direction: column;
     align-items: center;
-    transition: transform 700ms var(--ease-out);
+    transition: transform 380ms var(--ease-out);
   }
 
   /* ---------- Dial ticks ---------- */
@@ -358,15 +461,30 @@
 
   .bar-grow {
     transform-origin: bottom;
-    animation: grow 800ms var(--ease-out) backwards;
+    animation: grow 320ms var(--ease-out) backwards;
   }
 }
 
 /* ---------- Motion ---------- */
 
+/* Entrance stagger: only while the window is opening, never on navigation. */
 @utility rise {
-  animation: rise 640ms var(--ease-out) backwards;
-  animation-delay: calc(var(--i, 0) * 45ms);
+  [data-intro] & {
+    animation: rise 640ms var(--ease-out) backwards;
+    animation-delay: calc(var(--i, 0) * 45ms);
+  }
+}
+
+.view {
+  animation: view-in 110ms ease-out;
+}
+[data-intro] .view {
+  animation: none;
+}
+@keyframes view-in {
+  from {
+    opacity: 0.35;
+  }
 }
 
 @keyframes rise {
@@ -403,6 +521,18 @@
     opacity: 1;
   }
 }
+@keyframes icon-in {
+  from {
+    opacity: 0;
+    transform: scale(0.6);
+  }
+}
+@keyframes toast-in {
+  from {
+    opacity: 0;
+    transform: translateY(24px) scale(0.94);
+  }
+}
 @keyframes swap {
   from {
     opacity: 0;
@@ -428,11 +558,7 @@
   animation: swap 320ms var(--ease-out);
 }
 
-/* View transitions. `data-vt` on <html> picks which one is running. */
-[data-vt="page"] .page {
-  view-transition-name: page;
-}
-/* Let clicks through mid-transition so fast navigation never feels stuck. */
+/* Theme reveal (View Transition): the new theme grows as a circle over the old one. */
 ::view-transition {
   pointer-events: none;
 }
@@ -440,29 +566,6 @@
 ::view-transition-new(root) {
   animation: none;
   mix-blend-mode: normal;
-}
-[data-vt="page"]::view-transition-old(root) {
-  display: none;
-}
-::view-transition-old(page) {
-  animation: page-out 220ms cubic-bezier(0.4, 0, 1, 1) both;
-}
-::view-transition-new(page) {
-  animation: page-in 520ms var(--ease-out) both;
-}
-@keyframes page-out {
-  to {
-    opacity: 0;
-    filter: blur(6px);
-    transform: translateX(calc(var(--dir, 1) * -48px)) scale(0.985);
-  }
-}
-@keyframes page-in {
-  from {
-    opacity: 0;
-    filter: blur(6px);
-    transform: translateX(calc(var(--dir, 1) * 72px));
-  }
 }
 [data-vt="theme"] *,
 [data-vt="theme"] *::before,

@@ -1,3 +1,4 @@
+import { memo } from "react";
 import { ArrowRight, ArrowUp } from "lucide-react";
 import { formatBytes, formatSpeed } from "../api";
 import type { Theme, TrafficSample } from "../App";
@@ -38,6 +39,7 @@ export function OverviewView({
   onModeChange,
   onRuleChange,
   onOpenApps,
+  onOpenApp,
 }: {
   overview: SystemOverview;
   apps: AppEntry[];
@@ -46,6 +48,7 @@ export function OverviewView({
   onModeChange: (mode: FirewallMode) => void;
   onRuleChange: (id: string, action: RuleAction) => void;
   onOpenApps: () => void;
+  onOpenApp: (id: string) => void;
 }) {
   const { budget } = overview;
   const dailyPct = percentOf(overview.totalBytesToday, budget.dailyCapGb * GB);
@@ -60,7 +63,7 @@ export function OverviewView({
       <h1 className="sr-only">Overview</h1>
 
       <div className="grid grid-cols-[minmax(0,1.75fr)_minmax(0,1fr)] gap-4">
-        <section className="panel rise flex min-h-[340px] flex-col overflow-hidden" style={stagger(0)}>
+        <section className="panel panel-glow rise flex min-h-[340px] flex-col overflow-hidden" style={stagger(0)}>
           <div className="flex items-start justify-between px-6 pt-5">
             <h2 className="text-[13px] text-mute">Downloading now</h2>
             <span className="text-[13px] text-faint">Last 60 seconds</span>
@@ -85,7 +88,7 @@ export function OverviewView({
           </div>
         </section>
 
-        <section className="panel rise flex flex-col p-5" style={stagger(1)}>
+        <section className="panel panel-glow rise flex flex-col p-5" style={stagger(1)}>
           <h2 className="text-[13px] text-mute">Today's budget</h2>
           <Dial pct={dailyPct} warnAt={budget.warnAtPercent}>
             <div className="flex items-baseline">
@@ -119,7 +122,7 @@ export function OverviewView({
 
       <div className="grid grid-cols-[minmax(0,1.75fr)_minmax(0,1fr)] gap-4">
         <section
-          className="panel rise isolate grid grid-cols-2 p-1.5"
+          className="panel panel-glow rise isolate grid grid-cols-2 p-1.5"
           style={stagger(2)}
           role="group"
           aria-label="Default firewall policy"
@@ -145,7 +148,7 @@ export function OverviewView({
           ))}
         </section>
 
-        <section className="panel rise grid grid-cols-3 items-center px-2" style={stagger(3)}>
+        <section className="panel panel-glow rise grid grid-cols-3 items-center px-2" style={stagger(3)}>
           {[
             ["Running", overview.runningApps],
             ["Blocked", overview.blockedApps],
@@ -175,18 +178,7 @@ export function OverviewView({
           )}
           <div ref={listRef}>
             {topApps.map((app) => (
-              <div
-                key={app.id}
-                data-id={app.id}
-                className="row grid grid-cols-[minmax(0,1fr)_120px_76px_auto] items-center gap-4 px-5"
-              >
-                <AppIdentity app={app} detail={app.exeName} />
-                <LiveRate app={app} />
-                <span className="text-right font-mono text-[12.5px]">
-                  {formatBytes(app.downloadBytesToday + app.uploadBytesToday)}
-                </span>
-                <RuleSwitch app={app} onChange={onRuleChange} />
-              </div>
+              <TopAppRow key={app.id} app={app} onOpen={onOpenApp} onRuleChange={onRuleChange} />
             ))}
           </div>
         </div>
@@ -194,3 +186,27 @@ export function OverviewView({
     </div>
   );
 }
+
+const TopAppRow = memo(function TopAppRow({
+  app,
+  onOpen,
+  onRuleChange,
+}: {
+  app: AppEntry;
+  onOpen: (id: string) => void;
+  onRuleChange: (id: string, action: RuleAction) => void;
+}) {
+  return (
+    <div
+      data-id={app.id}
+      className="row grid grid-cols-[minmax(0,1fr)_120px_76px_auto] items-center gap-4 px-5"
+    >
+      <AppIdentity app={app} detail={app.exeName} onOpen={onOpen} />
+      <LiveRate app={app} />
+      <span className="text-right font-mono text-[12.5px]">
+        {formatBytes(app.downloadBytesToday + app.uploadBytesToday)}
+      </span>
+      <RuleSwitch app={app} onChange={onRuleChange} />
+    </div>
+  );
+});

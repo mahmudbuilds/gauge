@@ -4,36 +4,10 @@ import { flushSync } from "react-dom";
 export const prefersReducedMotion = () =>
   window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 
-let activeTransition: ViewTransition | null = null;
+let activeReveal: ViewTransition | null = null;
 
-/**
- * Run a React state update inside a View Transition, so the browser animates
- * between the before and after snapshots. Falls back to a plain update.
- */
-function runTransition(kind: "page" | "theme", update: () => void): ViewTransition | null {
-  if (!("startViewTransition" in document) || prefersReducedMotion()) {
-    update();
-    return null;
-  }
-  const root = document.documentElement;
-  root.dataset.vt = kind;
-  const transition = document.startViewTransition(() => flushSync(update));
-  activeTransition = transition;
-  transition.ready.catch(() => {});
-  void transition.finished
-    .catch(() => {})
-    .then(() => {
-      // A newer transition may already own the attribute.
-      if (activeTransition === transition) delete root.dataset.vt;
-    });
-  return transition;
-}
-
-/** Slide between sections; `direction` is 1 (forward) or -1 (back). */
-export function pageTransition(direction: 1 | -1, update: () => void) {
-  document.documentElement.style.setProperty("--dir", String(direction));
-  runTransition("page", update);
-}
+/** Entrance choreography plays once, when the window opens. Navigation stays instant. */
+export const isIntro = () => document.documentElement.dataset.intro !== undefined;
 
 /** Reveal the new theme as a circle growing out of the clicked element. */
 export function themeTransition(origin: Element, update: () => void) {
@@ -44,8 +18,22 @@ export function themeTransition(origin: Element, update: () => void) {
     Math.max(x, window.innerWidth - x),
     Math.max(y, window.innerHeight - y),
   );
-  runTransition("theme", update)
-    ?.ready.then(() => {
+  if (!("startViewTransition" in document) || prefersReducedMotion()) {
+    update();
+    return;
+  }
+  const root = document.documentElement;
+  root.dataset.vt = "theme";
+  const transition = document.startViewTransition(() => flushSync(update));
+  activeReveal = transition;
+  void transition.finished
+    .catch(() => {})
+    .then(() => {
+      // A newer reveal may already own the attribute.
+      if (activeReveal === transition) delete root.dataset.vt;
+    });
+  transition.ready
+    .then(() => {
       document.documentElement.animate(
         { clipPath: [`circle(0 at ${x}px ${y}px)`, `circle(${radius}px at ${x}px ${y}px)`] },
         {
@@ -58,27 +46,40 @@ export function themeTransition(origin: Element, update: () => void) {
     .catch(() => {});
 }
 
-/** One delegated listener feeds cursor positions to every `.panel` and `.btn`. */
+function place(el: HTMLElement, event: PointerEvent, xVar: string, yVar: string) {
+  const rect = el.getBoundingClientRect();
+  el.style.setProperty(xVar, `${event.clientX - rect.left}px`);
+  el.style.setProperty(yVar, `${event.clientY - rect.top}px`);
+}
+
+/** Feeds cursor positions to `.panel-glow` and `.btn`, at most once per frame. */
 export function usePointerEffects() {
   useEffect(() => {
-    const place = (selector: string, xVar: string, yVar: string) => (event: PointerEvent) => {
-      const el = (event.target as Element | null)?.closest?.<HTMLElement>(selector);
-      if (!el) return;
-      const rect = el.getBoundingClientRect();
-      el.style.setProperty(xVar, `${event.clientX - rect.left}px`);
-      el.style.setProperty(yVar, `${event.clientY - rect.top}px`);
+    const closest = (target: EventTarget | null, selector: string) =>
+      target instanceof Element ? target.closest<HTMLElement>(selector) : null;
+
+    let frame = 0;
+    let latest: PointerEvent | null = null;
+    const onMove = (event: PointerEvent) => {
+      latest = event;
+      frame ||= requestAnimationFrame(() => {
+        frame = 0;
+        const panel = latest && closest(latest.target, ".panel-glow");
+        if (panel && latest) place(panel, latest, "--mx", "--my");
+      });
     };
-    const onMove = place(".panel", "--mx", "--my");
-    const trackButton = place(".btn", "--bx", "--by");
     const onCross = (event: PointerEvent) => {
-      const button = (event.target as Element | null)?.closest?.(".btn");
+      const button = closest(event.target, ".btn");
       // Ignore moves between a button's own children.
-      if (button && !button.contains(event.relatedTarget as Node | null)) trackButton(event);
+      if (button && !button.contains(event.relatedTarget as Node | null)) {
+        place(button, event, "--bx", "--by");
+      }
     };
     window.addEventListener("pointermove", onMove, { passive: true });
     window.addEventListener("pointerover", onCross, { passive: true });
     window.addEventListener("pointerout", onCross, { passive: true });
     return () => {
+      cancelAnimationFrame(frame);
       window.removeEventListener("pointermove", onMove);
       window.removeEventListener("pointerover", onCross);
       window.removeEventListener("pointerout", onCross);

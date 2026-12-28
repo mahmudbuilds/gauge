@@ -1,15 +1,24 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { ArrowDown, ArrowUp, Moon, RefreshCw, RotateCcw, Sun, X } from "lucide-react";
+import { ArrowDown, ArrowUp, Moon, RotateCcw, Search, Settings2, Sun, X } from "lucide-react";
 import { formatSpeed, gaugeApi } from "./api";
+import { AppSheet } from "./components/AppSheet";
+import { CommandPalette, type Command } from "./components/CommandPalette";
+import { KeepAlive } from "./components/KeepAlive";
 import { LogoGauge } from "./components/instruments";
-import { Segmented, Switch } from "./components/ui";
-import { pageTransition, themeTransition, usePointerEffects } from "./lib/motion";
+import { SettingsSheet } from "./components/SettingsSheet";
+import { Tray, type Toast } from "./components/Tray";
+import { IconContext, Segmented, Switch } from "./components/ui";
+import { themeTransition, usePointerEffects } from "./lib/motion";
+import { useNativeWindow, useStable } from "./lib/native";
+import { useAppIcons } from "./lib/useAppIcons";
 import type {
   ActivityEntry,
   AppEntry,
   DailyUsagePoint,
   DataBudgetConfig,
+  DataSaverPreset,
   FirewallMode,
+  PendingAppPrompt,
   RuleAction,
   SystemOverview,
 } from "./types";
@@ -38,6 +47,29 @@ const SECTIONS: readonly { key: NavSection; label: string }[] = [
 
 /** A little over the 60 seconds the waveform shows. */
 const MAX_SAMPLES = 64;
+const TOAST_MS = 6000;
+const NO_SAMPLES: TrafficSample[] = [];
+
+const messageOf = (err: unknown) => (err instanceof Error ? err.message : String(err));
+
+const RULE_TOAST: Record<RuleAction, string> = {
+  inherit: "follows the default policy",
+  allow: "is always allowed",
+  block: "is blocked",
+};
+
+/** Reuse the previous object for apps that didn't change, so memoised rows can skip. */
+function mergeApps(prev: AppEntry[], next: AppEntry[]): AppEntry[] {
+  const known = new Map(prev.map((app) => [app.id, app]));
+  return next.map((app) => {
+    const old = known.get(app.id);
+    const same =
+      old && (Object.keys(app) as (keyof AppEntry)[]).every((key) => old[key] === app[key]);
+    return same ? old : app;
+  });
+}
+
+type Overlay = "app" | "settings" | "palette" | null;
 
 export default function App() {
   const [section, setSection] = useState<NavSection>("overview");
@@ -69,17 +101,38 @@ export default function App() {
   // Two-step confirmation for emergency reset
   const [confirmPanic, setConfirmPanic] = useState(false);
   const panicTimer = useRef(0);
+  const themeButton = useRef<HTMLButtonElement>(null);
+
+  const [presets, setPresets] = useState<DataSaverPreset[]>([]);
+  const [prompts, setPrompts] = useState<PendingAppPrompt[]>([]);
+  const [toasts, setToasts] = useState<Toast[]>([]);
+  const nextToastId = useRef(1);
+  const [overlay, setOverlay] = useState<Overlay>(null);
+  // Outlives `overlay` so the sheet keeps its content while sliding out.
+  const [detailId, setDetailId] = useState<string | null>(null);
+  const appSamples = useRef(new Map<string, TrafficSample[]>());
+  const icons = useAppIcons(apps);
 
   usePointerEffects();
 
-  const goTo = (next: NavSection) => {
-    if (next === section) return;
-    const order = (key: NavSection) => SECTIONS.findIndex((item) => item.key === key);
-    pageTransition(order(next) > order(section) ? 1 : -1, () => {
-      setSection(next);
-      scrollerRef.current?.scrollTo(0, 0);
-    });
+  const closeOverlay = (which: Overlay) => setOverlay((now) => (now === which ? null : now));
+  const openApp = useCallback((id: string) => {
+    setDetailId(id);
+    setOverlay("app");
+  }, []);
+
+  const dismissToast = (id: number) => setToasts((prev) => prev.filter((toast) => toast.id !== id));
+  const notify = (text: string, undo?: () => void) => {
+    const id = nextToastId.current++;
+    setToasts((prev) => [...prev.slice(-2), { id, text, undo }]);
+    window.setTimeout(() => dismissToast(id), TOAST_MS);
   };
+
+  const goTo = useStable((next: NavSection) => {
+    if (next === section) return;
+    setSection(next);
+    scrollerRef.current?.scrollTo(0, 0);
+  });
 
   const toggleTheme = (origin: Element) => {
     const next: Theme = theme === "dark" ? "light" : "dark";
@@ -104,7 +157,7 @@ export default function App() {
         gaugeApi.getDailyHistory(7),
       ]);
       setOverview(nextOverview);
-      setApps(nextApps);
+      setApps((prev) => mergeApps(prev, nextApps));
       setActivity(nextActivity);
       setHistory(nextHistory);
       setBudgetDraft(nextOverview.budget);
@@ -119,6 +172,52 @@ export default function App() {
     void loadAll();
   }, [loadAll]);
 
+  // Optional engine features: stay hidden when the engine doesn't have them.
+  useEffect(() => {
+    void gaugeApi.listPresets().then(setPresets).catch(() => {});
+    void gaugeApi.listPendingPrompts().then(setPrompts).catch(() => {});
+
+    const subscription = gaugeApi.onNewApp((prompt) =>
+      setPrompts((prev) => [...prev.filter((p) => p.appId !== prompt.appId), prompt]),
+    );
+    subscription.catch(() => {});
+    return () => {
+      void subscription.then((unlisten) => unlisten()).catch(() => {});
+    };
+  }, []);
+
+  // The window has opened: from here on, navigation is instant.
+  useEffect(() => {
+    if (loading) return;
+    const timer = window.setTimeout(() => delete document.documentElement.dataset.intro, 1100);
+    return () => window.clearTimeout(timer);
+  }, [loading]);
+
+  useEffect(() => {
+    // Older engines can't recolour the title bar; that's fine.
+    void gaugeApi.setWindowTheme(theme).catch(() => {});
+  }, [theme]);
+
+  useNativeWindow({
+    k: () => setOverlay((now) => (now === "palette" ? null : "palette")),
+    f: () => {
+      setOverlay(null);
+      goTo("apps");
+      // Wait for the view (and any closing dialog) before moving focus.
+      window.setTimeout(() => document.getElementById("app-search")?.focus(), 0);
+    },
+    ",": () => setOverlay("settings"),
+    ...Object.fromEntries(
+      SECTIONS.map(({ key }, i) => [
+        String(i + 1),
+        () => {
+          setOverlay(null);
+          goTo(key);
+        },
+      ]),
+    ),
+  });
+
   // Subscribe to real-time 1-second traffic ticks pushed from Rust over Tauri events.
   useEffect(() => {
     let cancelled = false;
@@ -128,11 +227,24 @@ export default function App() {
       .onTrafficTick((tick) => {
         if (cancelled) return;
         setOverview(tick.overview);
-        setApps(tick.apps);
+        setApps((prev) => mergeApps(prev, tick.apps));
+        const t = Date.now();
         setSamples((prev) => [
           ...prev.slice(-(MAX_SAMPLES - 1)),
-          { t: Date.now(), down: tick.overview.rateDownBps, up: tick.overview.rateUpBps },
+          { t, down: tick.overview.rateDownBps, up: tick.overview.rateUpBps },
         ]);
+        // Per-app history, kept only for apps with traffic in the window.
+        const histories = appSamples.current;
+        for (const app of tick.apps) {
+          const past = histories.get(app.id);
+          if (!past && app.rateDownBps === 0 && app.rateUpBps === 0) continue;
+          const next = [
+            ...(past ?? []).slice(-(MAX_SAMPLES - 1)),
+            { t, down: app.rateDownBps, up: app.rateUpBps },
+          ];
+          if (next.some((s) => s.down > 0 || s.up > 0)) histories.set(app.id, next);
+          else histories.delete(app.id);
+        }
       })
       .then((fn) => {
         if (cancelled) {
@@ -160,22 +272,29 @@ export default function App() {
     }
   }, [section]);
 
-  const handleRefreshProcesses = async () => {
-    setRefreshing(true);
+  /** Run an engine command, then pull the state it may have changed. */
+  const run = async (command: () => Promise<unknown>): Promise<boolean> => {
     try {
-      const nextApps = await gaugeApi.refreshApps();
-      const [nextOverview, nextActivity] = await Promise.all([
+      await command();
+      const [nextOverview, nextApps, nextActivity] = await Promise.all([
         gaugeApi.getOverview(),
+        gaugeApi.listApps(),
         gaugeApi.listActivity(),
       ]);
-      setApps(nextApps);
       setOverview(nextOverview);
+      setApps((prev) => mergeApps(prev, nextApps));
       setActivity(nextActivity);
+      return true;
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setRefreshing(false);
+      setError(messageOf(err));
+      return false;
     }
+  };
+
+  const handleRefreshProcesses = async () => {
+    setRefreshing(true);
+    await run(gaugeApi.refreshApps);
+    setRefreshing(false);
   };
 
   const handleRelaunchAsAdmin = async () => {
@@ -184,105 +303,132 @@ export default function App() {
     try {
       await gaugeApi.relaunchAsAdmin();
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      setError(messageOf(err));
       setElevating(false);
     }
   };
 
-  const handleToggleFirewall = async () => {
-    if (!overview) return;
-    try {
-      const nextOverview = await gaugeApi.setFirewallEnabled(!overview.firewallEnabled);
-      const [nextApps, nextActivity] = await Promise.all([
-        gaugeApi.listApps(),
-        gaugeApi.listActivity(),
-      ]);
-      setOverview(nextOverview);
-      setApps(nextApps);
-      setActivity(nextActivity);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    }
+  const handleToggleFirewall = () => {
+    if (overview) void run(() => gaugeApi.setFirewallEnabled(!overview.firewallEnabled));
   };
 
-  const handleModeChange = async (mode: FirewallMode) => {
-    try {
-      const nextOverview = await gaugeApi.setFirewallMode(mode);
-      const [nextApps, nextActivity] = await Promise.all([
-        gaugeApi.listApps(),
-        gaugeApi.listActivity(),
-      ]);
-      setOverview(nextOverview);
-      setApps(nextApps);
-      setActivity(nextActivity);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    }
-  };
+  const handleModeChange = (mode: FirewallMode) => void run(() => gaugeApi.setFirewallMode(mode));
 
-  const handleRuleChange = async (appId: string, action: RuleAction) => {
-    try {
-      await gaugeApi.setAppRule(appId, action);
-      const [nextOverview, nextApps, nextActivity] = await Promise.all([
-        gaugeApi.getOverview(),
-        gaugeApi.listApps(),
-        gaugeApi.listActivity(),
-      ]);
-      setOverview(nextOverview);
-      setApps(nextApps);
-      setActivity(nextActivity);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+  const handleRuleChange = useStable(async (appId: string, action: RuleAction) => {
+    const app = apps.find((item) => item.id === appId);
+    if (!app || app.rule === action) return;
+    if (await run(() => gaugeApi.setAppRule(appId, action))) {
+      notify(
+        `${app.name} ${RULE_TOAST[action]}`,
+        () => void run(() => gaugeApi.setAppRule(appId, app.rule)),
+      );
     }
-  };
+  });
 
-  const handleSaveCap = async (appId: string) => {
+  const handleSetCap = (appId: string, mb: number | null) =>
+    run(() => gaugeApi.setAppDailyCap(appId, mb));
+
+  const handleSaveCap = useStable(async (appId: string) => {
     const trimmed = capDraft.trim();
     const parsed = trimmed === "" ? null : Number.parseInt(trimmed, 10);
-    if (trimmed !== "" && (Number.isNaN(parsed) || (parsed !== null && parsed <= 0))) {
-      return;
-    }
-    try {
-      await gaugeApi.setAppDailyCap(appId, parsed);
-      const [nextApps, nextActivity] = await Promise.all([
-        gaugeApi.listApps(),
-        gaugeApi.listActivity(),
-      ]);
-      setApps(nextApps);
-      setActivity(nextActivity);
+    if (parsed !== null && !(parsed > 0)) return;
+    if (await handleSetCap(appId, parsed)) {
       setEditingCapId(null);
       setCapDraft("");
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+    }
+  });
+
+  const startEditCap = useStable((app: AppEntry) => {
+    setEditingCapId(app.id);
+    setCapDraft(app.dailyCapMb ? String(app.dailyCapMb) : "");
+  });
+
+  const cancelEditCap = useStable(() => {
+    setEditingCapId(null);
+    setCapDraft("");
+  });
+
+  const handleTogglePreset = async (
+    preset: DataSaverPreset,
+    matches: AppEntry[],
+    block: boolean,
+  ) => {
+    // The engine clears every matching rule when a preset goes off, including
+    // ones set by hand, so remember them all for Undo.
+    const before = matches.map(({ id, rule }) => ({ id, rule }));
+    if (await run(() => gaugeApi.applyPreset(preset.id, block))) {
+      notify(
+        `${preset.name} ${block ? "blocked" : "unblocked"}`,
+        () =>
+          void run(async () => {
+            for (const { id, rule } of before) await gaugeApi.setAppRule(id, rule);
+          }),
+      );
     }
   };
 
-  const handleClearCap = async (appId: string) => {
+  const handleResolvePrompt = async (appId: string, action: RuleAction) => {
+    if (await run(() => gaugeApi.resolveAppPrompt(appId, action))) {
+      setPrompts((prev) => prev.filter((prompt) => prompt.appId !== appId));
+    }
+  };
+
+  const handleTogglePrompts = async () => {
+    const enabled = !overview?.promptNewApps;
+    if ((await run(() => gaugeApi.setPromptNewApps(enabled))) && !enabled) setPrompts([]);
+  };
+
+  const handleExport = async () => {
     try {
-      await gaugeApi.setAppDailyCap(appId, null);
-      const [nextApps, nextActivity] = await Promise.all([
-        gaugeApi.listApps(),
-        gaugeApi.listActivity(),
-      ]);
-      setApps(nextApps);
-      setActivity(nextActivity);
+      const url = URL.createObjectURL(
+        new Blob([await gaugeApi.exportConfig()], { type: "application/json" }),
+      );
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = `gauge-config-${new Date().toLocaleDateString("sv")}.json`;
+      link.click();
+      window.setTimeout(() => URL.revokeObjectURL(url), 10_000);
+      notify("Config exported");
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      setError(messageOf(err));
+    }
+    setOverlay(null);
+  };
+
+  const handleImport = async (file: File) => {
+    try {
+      const result = await gaugeApi.importConfig(await file.text());
+      await loadAll();
+      notify(
+        `Imported ${result.importedRules} rules and ${result.importedCaps} caps${
+          result.budgetUpdated ? ", and updated the budget" : ""
+        }`,
+      );
+    } catch (err) {
+      setError(`Couldn't import ${file.name}. ${messageOf(err)}`);
+    }
+    setOverlay(null);
+  };
+
+  const handleReveal = async (path: string) => {
+    try {
+      await gaugeApi.revealInFolder(path);
+    } catch (err) {
+      setError(`Couldn't open that folder. ${messageOf(err)}`);
+      setOverlay(null);
     }
   };
 
   const handleSaveBudget = async () => {
     if (!budgetDraft) return;
-    try {
-      const nextOverview = await gaugeApi.updateBudget(budgetDraft);
-      const nextActivity = await gaugeApi.listActivity();
-      setOverview(nextOverview);
-      setBudgetDraft(nextOverview.budget);
-      setActivity(nextActivity);
+    if (
+      await run(async () => {
+        const next = await gaugeApi.updateBudget(budgetDraft);
+        setBudgetDraft(next.budget);
+      })
+    ) {
       setBudgetSavedNote(true);
       window.setTimeout(() => setBudgetSavedNote(false), 2200);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
     }
   };
 
@@ -294,18 +440,7 @@ export default function App() {
     }
     window.clearTimeout(panicTimer.current);
     setConfirmPanic(false);
-    try {
-      const nextOverview = await gaugeApi.panicReset();
-      const [nextApps, nextActivity] = await Promise.all([
-        gaugeApi.listApps(),
-        gaugeApi.listActivity(),
-      ]);
-      setOverview(nextOverview);
-      setApps(nextApps);
-      setActivity(nextActivity);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    }
+    await run(gaugeApi.panicReset);
   };
 
   const filteredApps = useMemo(() => {
@@ -360,8 +495,28 @@ export default function App() {
   if (loading) return <BootScreen />;
 
   const perApp = overview?.meteringStatus === "activeEtw";
+  const enforcing = overview?.engineStage === "activeWfp";
+  const protection = !overview?.firewallEnabled ? "paused" : enforcing ? "active" : "not enforced";
+  const detailApp = apps.find((app) => app.id === detailId) ?? null;
+
+  const commands: Command[] = [
+    ...SECTIONS.map(({ key, label }) => ({ id: key, label: `Go to ${label}`, run: () => goTo(key) })),
+    {
+      id: "protection",
+      label: overview?.firewallEnabled ? "Pause protection" : "Resume protection",
+      run: handleToggleFirewall,
+    },
+    { id: "rescan", label: "Rescan apps", run: () => void handleRefreshProcesses() },
+    {
+      id: "theme",
+      label: theme === "dark" ? "Switch to white theme" : "Switch to black theme",
+      run: () => themeButton.current && toggleTheme(themeButton.current),
+    },
+    { id: "settings", label: "Open settings", run: () => setOverlay("settings") },
+  ];
 
   return (
+    <IconContext value={icons}>
     <div className="flex h-screen flex-col overflow-hidden">
       <header className="z-10 grid shrink-0 grid-cols-[1fr_auto_1fr] items-center gap-4 border-b border-line px-5 py-3">
         <div className="flex items-center gap-2.5">
@@ -380,24 +535,34 @@ export default function App() {
           >
             <span className="text-[13px] font-medium whitespace-nowrap">
               <span className="sr-only min-[1060px]:not-sr-only">Protection </span>
-              <span key={String(overview?.firewallEnabled)} className="swap inline-block max-[1059px]:first-letter:uppercase">
-                {overview?.firewallEnabled ? "active" : "paused"}
+              <span key={protection} className="swap inline-block max-[1059px]:first-letter:uppercase">
+                {protection}
               </span>
             </span>
           </Switch>
           <button
             type="button"
             className="btn btn-icon"
-            onClick={handleRefreshProcesses}
-            disabled={refreshing}
-            aria-label="Rescan apps"
-            title="Rescan apps"
+            onClick={() => setOverlay("palette")}
+            aria-label="Search apps and actions"
+            title="Search (Ctrl+K)"
           >
-            <RefreshCw className={`h-4 w-4 ${refreshing ? "animate-spin" : ""}`} />
+            <Search className="h-4 w-4" />
           </button>
           <button
             type="button"
             className="btn btn-icon"
+            onClick={() => setOverlay("settings")}
+            disabled={!overview}
+            aria-label="Settings"
+            title="Settings"
+          >
+            <Settings2 className="h-4 w-4" />
+          </button>
+          <button
+            type="button"
+            className="btn btn-icon"
+            ref={themeButton}
             onClick={(e) => toggleTheme(e.currentTarget)}
             aria-label={theme === "dark" ? "Switch to white theme" : "Switch to black theme"}
             title={theme === "dark" ? "White theme" : "Black theme"}
@@ -407,7 +572,7 @@ export default function App() {
         </div>
       </header>
 
-      <main ref={scrollerRef} className="page flex-1 overflow-y-auto [scrollbar-gutter:stable]">
+      <main ref={scrollerRef} className="flex-1 overflow-y-auto [scrollbar-gutter:stable]">
         <div className="mx-auto max-w-[1280px] px-5 pt-5 pb-12">
           {error && (
             <Notice solid>
@@ -421,7 +586,8 @@ export default function App() {
           {overview?.meteringStatus === "elevationRequired" && (
             <Notice>
               <span className="min-w-0 flex-1">
-                Showing PC-wide speed only. Per-app metering needs Administrator rights.
+                Nothing is blocked yet. Gauge needs Administrator rights to enforce rules and measure
+                each app.
               </span>
               <button
                 type="button"
@@ -451,7 +617,8 @@ export default function App() {
             </div>
           )}
 
-          {section === "overview" && overview && (
+          {overview && (
+            <KeepAlive active={section === "overview"}>
             <OverviewView
               overview={overview}
               apps={apps}
@@ -460,10 +627,13 @@ export default function App() {
               onModeChange={handleModeChange}
               onRuleChange={handleRuleChange}
               onOpenApps={() => goTo("apps")}
+              onOpenApp={openApp}
             />
+            </KeepAlive>
           )}
 
-          {section === "apps" && overview && (
+          {overview && (
+            <KeepAlive active={section === "apps"}>
             <AppsView
               apps={filteredApps}
               query={query}
@@ -474,21 +644,20 @@ export default function App() {
               onSortChange={setSortBy}
               editingCapId={editingCapId}
               capDraft={capDraft}
-              onStartEditCap={(app) => {
-                setEditingCapId(app.id);
-                setCapDraft(app.dailyCapMb ? String(app.dailyCapMb) : "");
-              }}
+              onStartEditCap={startEditCap}
               onCapDraftChange={setCapDraft}
-              onCancelEditCap={() => {
-                setEditingCapId(null);
-                setCapDraft("");
-              }}
+              onCancelEditCap={cancelEditCap}
               onSaveCap={handleSaveCap}
               onRuleChange={handleRuleChange}
+              onOpenApp={openApp}
+              onRescan={handleRefreshProcesses}
+              rescanning={refreshing}
             />
+            </KeepAlive>
           )}
 
-          {section === "budget" && overview && budgetDraft && (
+          {overview && budgetDraft && (
+            <KeepAlive active={section === "budget"}>
             <BudgetView
               overview={overview}
               draft={budgetDraft}
@@ -497,11 +666,20 @@ export default function App() {
               savedNote={budgetSavedNote}
               onDraftChange={setBudgetDraft}
               onSave={handleSaveBudget}
-              onClearAppCap={handleClearCap}
+              onClearAppCap={(id) => void handleSetCap(id, null)}
+              apps={apps}
+              presets={presets}
+              onTogglePreset={handleTogglePreset}
+              onOpenApp={openApp}
             />
+            </KeepAlive>
           )}
 
-          {section === "activity" && overview && <ActivityView activity={activity} />}
+          {overview && (
+            <KeepAlive active={section === "activity"}>
+              <ActivityView activity={activity} />
+            </KeepAlive>
+          )}
         </div>
       </main>
 
@@ -518,9 +696,15 @@ export default function App() {
             </span>
           </span>
           <span className="min-w-0 flex-1 truncate">
-            {perApp ? "Per-app metering" : "PC-wide metering"}
-            {overview.engineStage === "preview" &&
-              ". Preview build: rules are saved, but traffic isn't blocked yet."}
+            {enforcing
+              ? overview.firewallEnabled
+                ? `Blocking on, ${overview.activeWfpFilters} Windows ${
+                    overview.activeWfpFilters === 1 ? "filter" : "filters"
+                  } installed`
+                : "Protection paused, everything can connect"
+              : overview.meteringStatus === "elevationRequired"
+                ? "Rules are saved but not enforced"
+                : overview.firewallNote}
           </span>
           <button
             type="button"
@@ -541,7 +725,43 @@ export default function App() {
           </button>
         </footer>
       )}
+
+      <Tray
+        prompts={prompts}
+        toasts={toasts}
+        onResolve={handleResolvePrompt}
+        onDismissToast={dismissToast}
+      />
+      <AppSheet
+        app={detailApp}
+        open={overlay === "app" && detailApp !== null}
+        samples={(detailId && appSamples.current.get(detailId)) || NO_SAMPLES}
+        theme={theme}
+        perApp={perApp}
+        onClose={() => closeOverlay("app")}
+        onRuleChange={handleRuleChange}
+        onSetCap={handleSetCap}
+        onReveal={handleReveal}
+      />
+      {overview && (
+        <SettingsSheet
+          overview={overview}
+          open={overlay === "settings"}
+          onClose={() => closeOverlay("settings")}
+          onTogglePrompts={handleTogglePrompts}
+          onExport={handleExport}
+          onImport={handleImport}
+        />
+      )}
+      <CommandPalette
+        open={overlay === "palette"}
+        onClose={() => closeOverlay("palette")}
+        commands={commands}
+        apps={apps}
+        onOpenApp={openApp}
+      />
     </div>
+    </IconContext>
   );
 }
 
@@ -549,7 +769,7 @@ function Notice({ children, solid = false }: { children: ReactNode; solid?: bool
   return (
     <div
       role={solid ? "alert" : "status"}
-      className={`rise mb-4 flex min-h-12 items-center gap-4 rounded-2xl px-5 py-2.5 text-[13px] ${
+      className={`mb-4 flex min-h-12 items-center gap-4 rounded-2xl px-5 py-2.5 text-[13px] ${
         solid ? "bg-ink text-bg" : "border border-line-strong"
       }`}
     >

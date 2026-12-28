@@ -26,6 +26,8 @@ export interface AppEntry {
   rateDownBps: number;
   rateUpBps: number;
   dailyCapMb: number | null;
+  /** Today's usage has reached `dailyCapMb`. */
+  capExceeded: boolean;
 }
 
 export interface DataBudgetConfig {
@@ -39,6 +41,10 @@ export interface SystemOverview {
   firewallEnabled: boolean;
   firewallMode: FirewallMode;
   engineStage: EngineStage;
+  firewallNote: string;
+  activeWfpFilters: number;
+  /** Missing on engines without new-app prompts. */
+  promptNewApps?: boolean;
   meteringStatus: MeteringStatus;
   meteringNote: string;
   dbPath: string | null;
@@ -71,4 +77,35 @@ export interface ActivityEntry {
   subject: string;
   detail: string;
   kind: ActivityKind;
+}
+
+export interface DataSaverPreset {
+  id: string;
+  name: string;
+  description: string;
+  exePatterns: string[];
+  matchedApps: number;
+  blockedApps: number;
+}
+
+export interface PresetApplyResult {
+  presetId: string;
+  blocked: boolean;
+  affectedCount: number;
+  affectedApps: string[];
+}
+
+export interface ConfigImportResult {
+  importedRules: number;
+  importedCaps: number;
+  budgetUpdated: boolean;
+}
+
+export interface PendingAppPrompt {
+  appId: string;
+  name: string;
+  exeName: string;
+  exePath: string;
+  firstSeenMs: number;
+  bytesObserved: number;
 }

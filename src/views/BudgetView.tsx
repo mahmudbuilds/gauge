@@ -1,7 +1,7 @@
 import { Check } from "lucide-react";
 import { formatBytes, formatShortDate } from "../api";
 import { AppIdentity, NumberField, Roll, Switch, stagger } from "../components/ui";
-import type { AppEntry, DailyUsagePoint, DataBudgetConfig, SystemOverview } from "../types";
+import type { AppEntry, DailyUsagePoint, DataBudgetConfig, DataSaverPreset, SystemOverview } from "../types";
 
 const GB = 1024 ** 3;
 
@@ -14,6 +14,10 @@ export function BudgetView({
   onDraftChange,
   onSave,
   onClearAppCap,
+  apps,
+  presets,
+  onTogglePreset,
+  onOpenApp,
 }: {
   overview: SystemOverview;
   draft: DataBudgetConfig;
@@ -23,6 +27,10 @@ export function BudgetView({
   onDraftChange: (next: DataBudgetConfig) => void;
   onSave: () => void;
   onClearAppCap: (id: string) => void;
+  apps: AppEntry[];
+  presets: DataSaverPreset[];
+  onTogglePreset: (preset: DataSaverPreset, matches: AppEntry[], block: boolean) => void;
+  onOpenApp: (id: string) => void;
 }) {
   const saved = overview.budget;
   const dirty =
@@ -40,7 +48,7 @@ export function BudgetView({
       <div className="grid grid-cols-[minmax(0,1.5fr)_minmax(0,1fr)] gap-4">
         <WeekChart history={history} dailyCapBytes={saved.dailyCapGb * GB} />
 
-        <section className="panel rise flex flex-col px-5 pt-2 pb-5" style={stagger(2)}>
+        <section className="panel panel-glow rise flex flex-col px-5 pt-2 pb-5" style={stagger(2)}>
           <div className="divide-y divide-line">
             <NumberField
               label="Daily cap"
@@ -87,7 +95,7 @@ export function BudgetView({
         </section>
       </div>
 
-      <section className="panel rise mt-4" style={stagger(3)}>
+      <section className="panel panel-glow rise mt-4" style={stagger(3)}>
         <Switch
           checked={draft.autoBlockOnCap}
           onChange={() => onDraftChange({ ...draft, autoBlockOnCap: !draft.autoBlockOnCap })}
@@ -98,14 +106,53 @@ export function BudgetView({
             <span className="block max-w-[68ch] text-[12.5px] text-mute">
               They stay blocked until midnight or until you override them.
               {overview.engineStage === "preview" &&
-                " Takes effect once packet blocking arrives in Phase 3."}{" "}
+                " Needs Administrator rights to take effect."}{" "}
               Save the budget to apply.
             </span>
           </span>
         </Switch>
       </section>
 
-      <section className="rise pt-9" style={stagger(4)}>
+      {presets.length > 0 && (
+        <section className="rise pt-9" style={stagger(4)}>
+          <h2 className="px-1 text-[20px] font-medium tracking-tight">Data savers</h2>
+          <p className="mb-3 px-1 text-[13px] text-mute">
+            Block a whole group of background apps at once. Covers the apps Gauge has seen so far.
+          </p>
+          <div className="panel grid grid-cols-2 gap-px overflow-hidden bg-line">
+            {presets.map((preset) => {
+              const matches = apps.filter((app) =>
+                preset.exePatterns.includes(app.exeName.toLowerCase()),
+              );
+              const blocked = matches.filter((app) => app.rule === "block").length;
+              const on = matches.length > 0 && blocked === matches.length;
+              return (
+                <Switch
+                  key={preset.id}
+                  checked={on}
+                  disabled={matches.length === 0}
+                  onChange={() => onTogglePreset(preset, matches, !on)}
+                  className="justify-between !rounded-none bg-surface px-5 py-4 transition-colors enabled:hover:bg-raised"
+                >
+                  <span className="min-w-0">
+                    <span className="block text-[14.5px] font-medium">{preset.name}</span>
+                    <span className="mt-0.5 block text-[12.5px] leading-relaxed text-mute">
+                      {preset.description}
+                    </span>
+                    <span className="mt-1.5 block font-mono text-[11.5px] text-faint">
+                      {matches.length === 0
+                        ? "None found on this PC"
+                        : `${blocked} of ${matches.length} blocked`}
+                    </span>
+                  </span>
+                </Switch>
+              );
+            })}
+          </div>
+        </section>
+      )}
+
+      <section className="rise pt-9" style={stagger(5)}>
         <h2 className="mb-3 px-1 text-[20px] font-medium tracking-tight">App caps</h2>
         <div className="panel overflow-hidden">
           {cappedApps.length === 0 ? (
@@ -117,6 +164,7 @@ export function BudgetView({
               <div key={app.id} className="row flex items-center justify-between gap-4 px-5">
                 <AppIdentity
                   app={app}
+                  onOpen={onOpenApp}
                   detail={`${formatBytes(app.downloadBytesToday + app.uploadBytesToday)} used today`}
                 />
                 <div className="flex shrink-0 items-center gap-4">
@@ -158,7 +206,7 @@ function WeekChart({
   const [amount, unit] = formatBytes(weekTotal).split(" ");
 
   return (
-    <section className="panel rise flex flex-col p-5" style={stagger(1)}>
+    <section className="panel panel-glow rise flex flex-col p-5" style={stagger(1)}>
       <div className="flex items-start justify-between">
         <div>
           <h2 className="text-[13px] text-mute">Last 7 days</h2>
@@ -201,7 +249,7 @@ function WeekChart({
             >
               <div
                 className="bar-grow flex h-full flex-col justify-end gap-[2px]"
-                style={{ animationDelay: `${120 + i * 60}ms` }}
+                style={{ animationDelay: `${i * 20}ms` }}
               >
                 {upPct > 0 && (
                   <div

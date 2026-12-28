@@ -1,6 +1,7 @@
-import { useEffect, useState, type CSSProperties, type ReactNode } from "react";
+import { createContext, useContext, useEffect, useState, type CSSProperties, type ReactNode } from "react";
 import { Minus, Plus } from "lucide-react";
 import { formatSpeed } from "../api";
+import type { IconMap } from "../lib/useAppIcons";
 import type { AppEntry, RuleAction } from "../types";
 
 /** Stagger index for the `rise` entrance animation. */
@@ -42,7 +43,7 @@ export function Roll({ value, className = "" }: { value: string; className?: str
   );
 }
 
-type PillTone = "invert" | "soft" | "hatch";
+type PillTone = "invert" | "solid" | "soft" | "hatch";
 
 export function Segmented<T extends string>({
   label,
@@ -103,16 +104,18 @@ const RULE_OPTIONS = [
 
 const RULE_TONES: Record<RuleAction, PillTone> = {
   inherit: "soft",
-  allow: "invert",
+  allow: "solid",
   block: "hatch",
 };
 
 export function RuleSwitch({
   app,
   onChange,
+  large = false,
 }: {
   app: AppEntry;
   onChange: (id: string, next: RuleAction) => void;
+  large?: boolean;
 }) {
   return (
     <Segmented
@@ -121,7 +124,7 @@ export function RuleSwitch({
       value={app.rule}
       onChange={(next) => onChange(app.id, next)}
       tone={RULE_TONES[app.rule]}
-      itemClassName="h-7 px-3 text-[12px]"
+      itemClassName={large ? "h-9 text-[13.5px]" : "h-7 px-3 text-[12px]"}
     />
   );
 }
@@ -154,28 +157,87 @@ export function Switch({
   );
 }
 
-/** App monogram, name (struck through when blocked) and executable. */
-export function AppIdentity({ app, detail }: { app: AppEntry; detail: string }) {
+export const IconContext = createContext<IconMap>(new Map());
+
+/**
+ * The app's real icon, or its initial when Windows has none. Icons sit in
+ * greyscale and show their colours on hover (see `.app-icon` in index.css).
+ */
+export function AppIcon({
+  app,
+  large = false,
+  small = false,
+}: {
+  app: Pick<AppEntry, "id" | "name" | "isRunning" | "effectiveAllowed">;
+  large?: boolean;
+  small?: boolean;
+}) {
+  const src = useContext(IconContext).get(app.id);
+  const size = large
+    ? "h-14 w-14 rounded-[15px] text-[22px]"
+    : small
+      ? "h-7 w-7 rounded-lg text-[12px]"
+      : "h-9 w-9 rounded-[10px] text-[14px]";
+  const tone = !app.effectiveAllowed
+    ? "hatch border-line-strong text-mute"
+    : app.isRunning
+      ? "border-transparent bg-raised text-ink"
+      : "border-dashed border-line-strong text-faint";
   return (
-    <div className="flex min-w-0 items-center gap-3">
-      <span
-        aria-hidden="true"
-        className={`grid h-9 w-9 shrink-0 place-items-center rounded-[10px] border text-[14px] font-semibold uppercase transition-colors duration-300 ${
-          !app.effectiveAllowed
-            ? "hatch border-line-strong text-mute"
-            : app.isRunning
-              ? "border-transparent bg-raised text-ink"
-              : "border-dashed border-line-strong text-faint"
-        }`}
-      >
-        {app.name.charAt(0)}
-      </span>
-      <div className="min-w-0">
-        <div className="flex items-center gap-2">
-          <span
-            className="strike truncate text-[14px] font-medium"
-            data-on={!app.effectiveAllowed}
-          >
+    <span
+      aria-hidden="true"
+      className={`grid shrink-0 place-items-center border font-semibold uppercase transition-colors duration-300 ${size} ${tone}`}
+    >
+      {src ? (
+        <img
+          src={src}
+          alt=""
+          draggable={false}
+          data-dim={!app.effectiveAllowed || !app.isRunning}
+          className={`app-icon ${large ? "h-8 w-8" : small ? "h-[18px] w-[18px]" : "h-6 w-6"}`}
+        />
+      ) : (
+        app.name.charAt(0)
+      )}
+    </span>
+  );
+}
+
+export function AppTags({ app }: { app: AppEntry }) {
+  const capBlocked = !app.effectiveAllowed && app.capExceeded && app.rule === "inherit";
+  if (app.effectiveAllowed && !app.capExceeded) return null;
+  return (
+    <span
+      className={`swap shrink-0 rounded-[5px] border px-1.5 text-[11px] font-medium ${
+        app.effectiveAllowed ? "border-ink bg-ink text-bg" : "border-line-strong text-ink"
+      }`}
+    >
+      {app.effectiveAllowed ? "Over cap" : capBlocked ? "Blocked by cap" : "Blocked"}
+    </span>
+  );
+}
+
+/** Icon, name (struck through when blocked) and a detail line. Opens the app's details. */
+export function AppIdentity({
+  app,
+  detail,
+  onOpen,
+}: {
+  app: AppEntry;
+  detail: string;
+  onOpen: (id: string) => void;
+}) {
+  return (
+    <button
+      type="button"
+      onClick={() => onOpen(app.id)}
+      aria-label={`Details for ${app.name}`}
+      className="flex min-w-0 items-center gap-3 rounded-lg text-left"
+    >
+      <AppIcon app={app} />
+      <span className="min-w-0">
+        <span className="flex items-center gap-2">
+          <span className="strike truncate text-[14px] font-medium" data-on={!app.effectiveAllowed}>
             {app.name}
           </span>
           {app.processCount > 1 && (
@@ -186,18 +248,14 @@ export function AppIdentity({ app, detail }: { app: AppEntry; detail: string }) 
               ×{app.processCount}
             </span>
           )}
-          {!app.effectiveAllowed && (
-            <span className="swap shrink-0 rounded-[5px] border border-line-strong px-1.5 text-[11px] font-medium text-ink">
-              Blocked
-            </span>
-          )}
+          <AppTags app={app} />
           {!app.isRunning && <span className="shrink-0 text-[11px] text-faint">Not running</span>}
-        </div>
-        <div className="truncate text-[12px] text-faint" title={app.exePath}>
+        </span>
+        <span className="block truncate text-[12px] text-faint" title={app.exePath}>
           {detail}
-        </div>
-      </div>
-    </div>
+        </span>
+      </span>
+    </button>
   );
 }
 

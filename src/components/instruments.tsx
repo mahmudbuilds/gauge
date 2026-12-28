@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { prefersReducedMotion } from "../lib/motion";
+import { isIntro, prefersReducedMotion } from "../lib/motion";
 import type { Theme, TrafficSample } from "../App";
 
 /** The logo is a working gauge: its needle follows live throughput (log scale). */
@@ -33,7 +33,7 @@ export function LogoGauge({ bps }: { bps: number }) {
 const TICKS = 81;
 const SWEEP = 270;
 
-/** 270° tick dial. Sweeps up from zero when it mounts. */
+/** 270° tick dial. Sweeps up from zero when the window first opens. */
 export function Dial({
   pct,
   warnAt,
@@ -43,8 +43,8 @@ export function Dial({
   warnAt: number;
   children: React.ReactNode;
 }) {
-  const [shown, setShown] = useState(0);
-  const [settled, setSettled] = useState(false);
+  const [shown, setShown] = useState(() => (isIntro() ? 0 : pct));
+  const [settled, setSettled] = useState(() => !isIntro());
   useEffect(() => {
     const frame = requestAnimationFrame(() => setShown(pct));
     return () => cancelAnimationFrame(frame);
