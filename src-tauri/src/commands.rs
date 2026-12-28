@@ -3,21 +3,21 @@
 //! Educational note — how frontend <-> Rust communication works in Tauri:
 //! 1. Each function tagged with `#[tauri::command]` becomes callable from TypeScript
 //!    via `invoke("command_name", { arg1, arg2 })`.
-//! 2. Tauri injects `state: State<'_, Mutex<GaugeEngine>>` automatically so all
-//!    commands share one thread-safe instance of our Rust engine.
+//! 2. Tauri injects `state: State<'_, AppState>` automatically so all commands and the
+//!    1-second background ticker thread share one `Arc<Mutex<GaugeEngine>>`.
 //! 3. Any return type implementing `serde::Serialize` is converted to JSON automatically.
 //!    Returning `Result<T, String>` lets Rust surface clean error messages to the UI.
 
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use gauge_core::{
-    ActivityEntry, AppEntry, DataBudgetConfig, FirewallMode, GaugeEngine, RuleAction,
-    SystemOverview,
+    ActivityEntry, AppEntry, DailyUsagePoint, DataBudgetConfig, FirewallMode, GaugeEngine,
+    RuleAction, SystemOverview,
 };
-use tauri::State;
+use tauri::{AppHandle, State};
 
 /// Shared state wrapper registered with `tauri::Builder::manage(...)`.
-pub struct AppState(pub Mutex<GaugeEngine>);
+pub struct AppState(pub Arc<Mutex<GaugeEngine>>);
 
 #[tauri::command]
 pub fn get_overview(state: State<'_, AppState>) -> Result<SystemOverview, String> {
@@ -95,4 +95,60 @@ pub fn panic_reset(state: State<'_, AppState>) -> Result<SystemOverview, String>
 pub fn list_activity(state: State<'_, AppState>) -> Result<Vec<ActivityEntry>, String> {
     let engine = state.0.lock().map_err(|_| "Engine lock poisoned".to_string())?;
     Ok(engine.recent_activity())
+}
+
+#[tauri::command]
+pub fn get_daily_history(
+    days: Option<u32>,
+    state: State<'_, AppState>,
+) -> Result<Vec<DailyUsagePoint>, String> {
+    let engine = state.0.lock().map_err(|_| "Engine lock poisoned".to_string())?;
+    Ok(engine.daily_history(days.unwrap_or(7)))
+}
+
+/// Relaunches Gauge with Windows UAC elevation ("Run as Administrator") so
+/// kernel-level ETW per-app metering (and Phase 3 WFP filtering) can start.
+#[tauri::command]
+pub fn relaunch_as_admin(app: AppHandle) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        use windows::Win32::Foundation::HWND;
+        use windows::Win32::UI::Shell::ShellExecuteW;
+        use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+        use windows::core::{PCWSTR, w};
+
+        let exe_path = std::env::current_exe()
+            .map_err(|e| format!("Failed to locate current executable: {e}"))?;
+        let exe_wide: Vec<u16> = exe_path
+            .as_os_str()
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect();
+
+        let result = unsafe {
+            ShellExecuteW(
+                HWND::default(),
+                w!("runas"),
+                PCWSTR(exe_wide.as_ptr()),
+                PCWSTR::null(),
+                PCWSTR::null(),
+                SW_SHOWNORMAL,
+            )
+        };
+
+        if result.0 <= 32 {
+            return Err("Elevation cancelled or blocked by Windows UAC.".to_string());
+        }
+
+        // Exit the non-elevated instance cleanly now that the elevated one is launching.
+        app.exit(0);
+        Ok(())
+    }
+
+    #[cfg(not(windows))]
+    {
+        let _ = app;
+        Err("Administrator relaunch is only supported on Windows.".to_string())
+    }
 }
