@@ -725,6 +725,25 @@ impl GaugeEngine {
         self.overview()
     }
 
+    /// Returns `(app_id, exe_path)` pairs for the requested IDs (or all known apps when empty).
+    pub fn resolve_exe_paths(&self, ids: &[String]) -> Vec<(String, String)> {
+        if ids.is_empty() {
+            return self
+                .discovered_apps
+                .values()
+                .map(|a| (a.id.clone(), a.exe_path.clone()))
+                .collect();
+        }
+        ids.iter()
+            .filter_map(|raw| {
+                let key = normalize_exe_id(raw);
+                self.discovered_apps
+                    .get(&key)
+                    .map(|a| (a.id.clone(), a.exe_path.clone()))
+            })
+            .collect()
+    }
+
     /// Returns recent activity entries, newest first.
     pub fn recent_activity(&self) -> Vec<ActivityEntry> {
         self.activity.iter().rev().cloned().collect()

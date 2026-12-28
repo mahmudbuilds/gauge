@@ -6,6 +6,7 @@
 //! - Clean separation between "what Gauge does" and "how Windows displays it"
 //! - Makes it easy to share this exact crate with a Windows Background Service later.
 
+pub mod icons;
 pub mod meter;
 pub mod model;
 pub mod presets;
@@ -14,6 +15,7 @@ pub mod state;
 pub mod storage;
 pub mod wfp;
 
+pub use icons::{IconCache, extract_icon_data_url};
 pub use meter::{MeterSample, NetworkMeter};
 pub use model::{
     ActivityEntry, ActivityKind, AppEntry, DailyUsagePoint, DataBudgetConfig, EngineStage,

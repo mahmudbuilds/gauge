@@ -8,32 +8,45 @@
 //! 3. Any return type implementing `serde::Serialize` is converted to JSON automatically.
 //!    Returning `Result<T, String>` lets Rust surface clean error messages to the UI.
 
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 use gauge_core::{
     ActivityEntry, AppEntry, DailyUsagePoint, DataBudgetConfig, DataSaverPreset, FirewallMode,
-    GaugeEngine, PresetApplyResult, RuleAction, SystemOverview,
+    GaugeEngine, IconCache, PresetApplyResult, RuleAction, SystemOverview,
 };
 use tauri::{AppHandle, State};
 
 /// Shared state wrapper registered with `tauri::Builder::manage(...)`.
-pub struct AppState(pub Arc<Mutex<GaugeEngine>>);
+pub struct AppState {
+    pub engine: Arc<Mutex<GaugeEngine>>,
+    pub icons: Mutex<IconCache>,
+}
+
+impl AppState {
+    pub fn new(engine: Arc<Mutex<GaugeEngine>>) -> Self {
+        Self {
+            engine,
+            icons: Mutex::new(IconCache::new()),
+        }
+    }
+}
 
 #[tauri::command]
 pub fn get_overview(state: State<'_, AppState>) -> Result<SystemOverview, String> {
-    let engine = state.0.lock().map_err(|_| "Engine lock poisoned".to_string())?;
+    let engine = state.engine.lock().map_err(|_| "Engine lock poisoned".to_string())?;
     Ok(engine.overview())
 }
 
 #[tauri::command]
 pub fn list_apps(state: State<'_, AppState>) -> Result<Vec<AppEntry>, String> {
-    let engine = state.0.lock().map_err(|_| "Engine lock poisoned".to_string())?;
+    let engine = state.engine.lock().map_err(|_| "Engine lock poisoned".to_string())?;
     Ok(engine.list_apps())
 }
 
 #[tauri::command]
 pub fn refresh_apps(state: State<'_, AppState>) -> Result<Vec<AppEntry>, String> {
-    let mut engine = state.0.lock().map_err(|_| "Engine lock poisoned".to_string())?;
+    let mut engine = state.engine.lock().map_err(|_| "Engine lock poisoned".to_string())?;
     engine.refresh_processes();
     Ok(engine.list_apps())
 }
@@ -44,7 +57,7 @@ pub fn set_app_rule(
     action: RuleAction,
     state: State<'_, AppState>,
 ) -> Result<AppEntry, String> {
-    let mut engine = state.0.lock().map_err(|_| "Engine lock poisoned".to_string())?;
+    let mut engine = state.engine.lock().map_err(|_| "Engine lock poisoned".to_string())?;
     engine.set_app_rule(&id, action)
 }
 
@@ -54,7 +67,7 @@ pub fn set_app_daily_cap(
     daily_cap_mb: Option<u64>,
     state: State<'_, AppState>,
 ) -> Result<AppEntry, String> {
-    let mut engine = state.0.lock().map_err(|_| "Engine lock poisoned".to_string())?;
+    let mut engine = state.engine.lock().map_err(|_| "Engine lock poisoned".to_string())?;
     engine.set_app_daily_cap(&id, daily_cap_mb)
 }
 
@@ -63,7 +76,7 @@ pub fn set_firewall_enabled(
     enabled: bool,
     state: State<'_, AppState>,
 ) -> Result<SystemOverview, String> {
-    let mut engine = state.0.lock().map_err(|_| "Engine lock poisoned".to_string())?;
+    let mut engine = state.engine.lock().map_err(|_| "Engine lock poisoned".to_string())?;
     Ok(engine.set_firewall_enabled(enabled))
 }
 
@@ -72,7 +85,7 @@ pub fn set_firewall_mode(
     mode: FirewallMode,
     state: State<'_, AppState>,
 ) -> Result<SystemOverview, String> {
-    let mut engine = state.0.lock().map_err(|_| "Engine lock poisoned".to_string())?;
+    let mut engine = state.engine.lock().map_err(|_| "Engine lock poisoned".to_string())?;
     Ok(engine.set_firewall_mode(mode))
 }
 
@@ -81,19 +94,19 @@ pub fn update_budget(
     config: DataBudgetConfig,
     state: State<'_, AppState>,
 ) -> Result<SystemOverview, String> {
-    let mut engine = state.0.lock().map_err(|_| "Engine lock poisoned".to_string())?;
+    let mut engine = state.engine.lock().map_err(|_| "Engine lock poisoned".to_string())?;
     Ok(engine.update_budget(config))
 }
 
 #[tauri::command]
 pub fn panic_reset(state: State<'_, AppState>) -> Result<SystemOverview, String> {
-    let mut engine = state.0.lock().map_err(|_| "Engine lock poisoned".to_string())?;
+    let mut engine = state.engine.lock().map_err(|_| "Engine lock poisoned".to_string())?;
     Ok(engine.panic_reset())
 }
 
 #[tauri::command]
 pub fn list_activity(state: State<'_, AppState>) -> Result<Vec<ActivityEntry>, String> {
-    let engine = state.0.lock().map_err(|_| "Engine lock poisoned".to_string())?;
+    let engine = state.engine.lock().map_err(|_| "Engine lock poisoned".to_string())?;
     Ok(engine.recent_activity())
 }
 
@@ -102,13 +115,13 @@ pub fn get_daily_history(
     days: Option<u32>,
     state: State<'_, AppState>,
 ) -> Result<Vec<DailyUsagePoint>, String> {
-    let engine = state.0.lock().map_err(|_| "Engine lock poisoned".to_string())?;
+    let engine = state.engine.lock().map_err(|_| "Engine lock poisoned".to_string())?;
     Ok(engine.daily_history(days.unwrap_or(7)))
 }
 
 #[tauri::command]
 pub fn list_presets(state: State<'_, AppState>) -> Result<Vec<DataSaverPreset>, String> {
-    let engine = state.0.lock().map_err(|_| "Engine lock poisoned".to_string())?;
+    let engine = state.engine.lock().map_err(|_| "Engine lock poisoned".to_string())?;
     Ok(engine.list_presets())
 }
 
@@ -118,8 +131,27 @@ pub fn apply_preset(
     block: bool,
     state: State<'_, AppState>,
 ) -> Result<PresetApplyResult, String> {
-    let mut engine = state.0.lock().map_err(|_| "Engine lock poisoned".to_string())?;
+    let mut engine = state.engine.lock().map_err(|_| "Engine lock poisoned".to_string())?;
     engine.apply_preset(&preset_id, block)
+}
+
+/// Returns cached PNG data URLs (`appId -> "data:image/png;base64,..."`) for executables
+/// that embed a Windows icon. Apps without an embedded icon are omitted so the UI can
+/// render a clean fallback monogram.
+#[tauri::command]
+pub fn get_app_icons(
+    ids: Option<Vec<String>>,
+    state: State<'_, AppState>,
+) -> Result<HashMap<String, String>, String> {
+    let pairs = {
+        let engine = state.engine.lock().map_err(|_| "Engine lock poisoned".to_string())?;
+        engine.resolve_exe_paths(&ids.unwrap_or_default())
+    };
+    let mut cache = state
+        .icons
+        .lock()
+        .map_err(|_| "Icon cache lock poisoned".to_string())?;
+    Ok(cache.get_or_extract_batch(&pairs))
 }
 
 /// Relaunches Gauge with Windows UAC elevation ("Run as Administrator") so

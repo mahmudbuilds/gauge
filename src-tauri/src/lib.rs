@@ -39,7 +39,7 @@ pub fn run() {
             engine.attach_wfp(wfp);
 
             let shared_engine = Arc::new(Mutex::new(engine));
-            app.manage(AppState(Arc::clone(&shared_engine)));
+            app.manage(AppState::new(Arc::clone(&shared_engine)));
 
             // 3. Spawn a 1-second background ticker that drains network bytes, persists
             //    to SQLite, refreshes running apps every 5s, and emits `gauge:tick` to React.
@@ -147,6 +147,7 @@ pub fn run() {
             commands::get_daily_history,
             commands::list_presets,
             commands::apply_preset,
+            commands::get_app_icons,
             commands::relaunch_as_admin,
         ])
         .build(tauri::generate_context!())
@@ -156,7 +157,7 @@ pub fn run() {
         if matches!(event, RunEvent::Exit) {
             stop_for_exit.store(true, Ordering::Relaxed);
             if let Some(state) = app_handle.try_state::<AppState>() {
-                if let Ok(mut engine) = state.0.lock() {
+                if let Ok(mut engine) = state.engine.lock() {
                     engine.shutdown_wfp();
                 }
             }
