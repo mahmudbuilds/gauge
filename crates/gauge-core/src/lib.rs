@@ -13,7 +13,7 @@ pub mod storage;
 
 pub use model::{
     ActivityEntry, ActivityKind, AppEntry, DailyUsagePoint, DataBudgetConfig, EngineStage,
-    FirewallMode, RuleAction, SystemOverview,
+    FirewallMode, MeteringStatus, RuleAction, SystemOverview, TrafficTick,
 };
 pub use state::GaugeEngine;
 pub use storage::GaugeStore;

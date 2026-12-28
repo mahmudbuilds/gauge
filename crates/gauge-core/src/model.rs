@@ -93,6 +93,20 @@ impl Default for DataBudgetConfig {
     }
 }
 
+/// Indicates whether live per-app network byte metering is active.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum MeteringStatus {
+    /// Windows ETW Kernel Network trace is active and measuring per-app traffic live.
+    ActiveEtw,
+    /// Gauge is running without Administrator privileges (ETW requires elevation).
+    ElevationRequired,
+    /// Metering has not been started (e.g., offline or unit test mode).
+    Idle,
+    /// ETW initialization failed with an unexpected Windows error.
+    Error,
+}
+
 /// Category of an entry in the activity log.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -100,6 +114,7 @@ pub enum ActivityKind {
     RuleChange,
     ModeChange,
     BudgetChange,
+    Alert,
     System,
 }
 
@@ -131,11 +146,25 @@ pub struct SystemOverview {
     pub firewall_enabled: bool,
     pub firewall_mode: FirewallMode,
     pub engine_stage: EngineStage,
+    pub metering_status: MeteringStatus,
+    pub metering_note: String,
+    pub db_path: Option<String>,
     pub total_apps: usize,
     pub running_apps: usize,
     pub blocked_apps: usize,
     pub allowed_apps: usize,
     pub custom_rules_count: usize,
     pub total_bytes_today: u64,
+    pub total_bytes_month: u64,
+    pub rate_down_bps: u64,
+    pub rate_up_bps: u64,
     pub budget: DataBudgetConfig,
+}
+
+/// Live payload emitted every second from Rust to the UI over Tauri events (`gauge:tick`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TrafficTick {
+    pub overview: SystemOverview,
+    pub apps: Vec<AppEntry>,
 }
