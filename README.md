@@ -4,8 +4,8 @@
 
 Gauge is designed as a clean, reliable alternative to `simplewall` — pairing per-application network control with built-in daily/monthly data budgeting so you can stop background apps from quietly burning through your bandwidth or mobile hotspot.
 
-> **Project Status — Phase 3 (Live WFP Firewall Enforcement & Data Saver Presets)**
-> Gauge now enforces per-application rules at the Windows network layer via a crash-safe **Windows Filtering Platform (WFP)** dynamic session (auto-cleaned by Windows if the app ever closes or crashes), auto-blocks apps that cross their daily MB cap when enabled, tracks real-time per-app traffic via **Windows ETW**, persists rules and history in local **SQLite**, and includes one-click **Data Saver presets**. Interactive *"New app wants internet"* prompts and an optional Windows Background Service come next in Phase 4.
+> **Project Status — Phase 4 (Full Feature Stack Live)**
+> Gauge now includes live Windows `.exe` icon extraction, real-time per-app **ETW** traffic metering, crash-safe dynamic **WFP** firewall enforcement (IPv4 + IPv6, outbound + inbound), automatic daily-cap blocking with midnight unblock, local **SQLite** persistence, one-click **Data Saver presets**, portable JSON config export/import, interactive **"New app wants internet"** prompts, native Windows dark/light titlebar sync, and a lock-free background process scanner.
 
 ---
 
@@ -55,7 +55,9 @@ gauge/
 │           ├── meter.rs       # Windows ETW kernel network meter + non-elevated adapter fallback
 │           ├── wfp.rs         # Crash-safe dynamic Windows Filtering Platform (WFP) controller
 │           ├── presets.rs     # Curated one-click Data Saver presets (telemetry, updaters, sync, games)
-│           └── state.rs       # GaugeEngine state machine, alerts, cap enforcement & unit tests
+│           ├── icons.rs       # Native Windows .exe icon extractor (ExtractIconExW -> cached PNG)
+│           ├── backup.rs      # Versioned portable JSON config export & import
+│           └── state.rs       # GaugeEngine state machine, prompts, cap enforcement & unit tests
 ├── src-tauri/                 # Thin Tauri v2 Windows host
 │   ├── tauri.conf.json        # Window configuration & bundle settings
 │   └── src/
@@ -141,10 +143,13 @@ bun run build
   - Per-app outbound & inbound (IPv4 + IPv6) filtering using **Windows Filtering Platform (WFP)** dynamic sessions with loopback bypass, atomic transactions, and automatic kernel cleanup on exit/crash
   - Automatic WFP enforcement for per-app daily MB caps (`autoBlockOnCap`) with midnight auto-unblock
   - One-click **Data Saver presets** (`telemetry`, `updaters`, `cloud-sync`, `game-launchers`) exposed via `list_presets` / `apply_preset`
-- [ ] **Phase 4 — Active Enforcement, Prompts & Service Split**
-  - Data budget warnings (80%) and optional automatic blocking at 100%
-  - Interactive *"New app wants internet access"* notifications
-  - Rule import/export and optional Windows Background Service crate (`crates/gauge-service`) for UAC-free UI launches
+- [x] **Phase 4 — Prompts, Icons, Backup & Native Desktop Polish**
+  - Native Windows `.exe` icon extraction (`ExtractIconExW` -> cached 32×32 PNG via `get_app_icons`)
+  - Interactive *"New app wants internet"* prompt queue (`gauge:new-app` event + `list_pending_prompts` / `resolve_app_prompt`)
+  - Portable JSON rule & budget backup (`export_config_json` / `import_config_json`) + `reveal_app_in_explorer`
+  - Lock-free background process scanner (`ProcessScanner`) and native Windows 11 dark/light titlebar sync (`set_window_theme`)
+- [ ] **Next — Optional Windows Background Service (`crates/gauge-service`)**
+  - Split `gauge-core` into an elevated background service so the desktop UI opens with zero UAC prompts
 
 ---
 

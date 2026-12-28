@@ -16,7 +16,9 @@ C:\gauge\
 │           ├── meter.rs        # Windows ETW kernel network byte counter + adapter fallback
 │           ├── wfp.rs          # Dynamic Windows Filtering Platform (WFP) packet filter engine
 │           ├── presets.rs      # Built-in Data Saver presets (telemetry, updaters, cloud sync, games)
-│           └── state.rs        # Firewall rules, budgets, cap enforcement, alerts + unit tests
+│           ├── icons.rs        # Native Windows .exe icon extractor with in-memory PNG cache
+│           ├── backup.rs       # Portable JSON config export & import
+│           └── state.rs        # Firewall rules, budgets, cap enforcement, prompts + unit tests
 ├── src-tauri/                  # Thin desktop host (window, system tray, IPC commands)
 │   ├── tauri.conf.json         # App name, window size, bundle metadata
 │   └── src/
@@ -55,4 +57,5 @@ bun run tauri dev
 - **Phase 1 (Done):** Rust workspace, live Windows `.exe` process scanner, rule & budget state machine, Windows system tray, and modern UI shell.
 - **Phase 2 (Done):** Live per-app download/upload byte counting via Windows ETW (`meter.rs`), local SQLite persistence (`storage.rs`), 1-second `gauge:tick` Tauri event stream, 7-day history chart, and one-click Administrator relaunch.
 - **Phase 3 (Done):** Real outbound + inbound IPv4/IPv6 packet filtering via **Windows Filtering Platform (WFP)** dynamic sessions (`wfp.rs`), automatic daily-cap enforcement with midnight unblock, and one-click Data Saver presets (`presets.rs`).
-- **Phase 4 (Next):** Interactive *"New app wants internet"* notifications, rule import/export, and an optional Windows Background Service crate (`crates/gauge-service`) so the UI runs without UAC prompts.
+- **Phase 4 (Done):** Native `.exe` icon extraction (`icons.rs`), portable JSON config backup/import (`backup.rs`), interactive *"New app wants internet"* prompt queue (`gauge:new-app`), `reveal_app_in_explorer`, lock-free background `ProcessScanner`, and native Windows dark/light titlebar sync (`set_window_theme`).
+- **Next (Optional):** Move `gauge-core` into a dedicated `crates/gauge-service` Windows Background Service for UAC-free UI startup.
