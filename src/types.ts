@@ -45,6 +45,10 @@ export interface SystemOverview {
   activeWfpFilters: number;
   /** Missing on engines without new-app prompts. */
   promptNewApps?: boolean;
+  /** Missing on engines that quit when the window closes. */
+  closeToTray?: boolean;
+  /** Missing on engines without first-run setup. */
+  onboardingDone?: boolean;
   meteringStatus: MeteringStatus;
   meteringNote: string;
   dbPath: string | null;

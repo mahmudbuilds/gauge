@@ -11,8 +11,9 @@ Gauge is built as a clean, reliable replacement for `simplewall` — combining p
 ### Firewall & Protection
 - **Crash-safe Windows Filtering Platform (WFP):** Enforces outbound and inbound rules across IPv4 and IPv6 using a **dynamic WFP session** (`FWPM_SESSION_FLAG_DYNAMIC`). If Gauge exits, crashes, or is terminated, Windows automatically removes every Gauge filter so you can never get locked out of the internet.
 - **Allowlist & Blocklist Modes:** Switch anytime between **Allow by default** (safest starting point — block noisy apps) and **Block by default** (strict `simplewall`-style allowlist).
-- **Loopback & Self-Safety Built In:** Loopback traffic (`127.0.0.1` / `::1`) is always permitted at top priority so local dev servers and desktop IPC never break, and a two-step **Emergency Reset** wipes all rules and restores open access immediately.
+- **Loopback & Self-Safety Built In:** Loopback traffic (`127.0.0.1` / `::1`) is always permitted at top priority so local dev servers and desktop IPC never break, and a two-step **Emergency reset** in Settings wipes all rules and restores open access immediately.
 - **One-Click Data Saver Presets:** Pause common background bandwidth burners in one click — **Windows Telemetry**, **Background Auto-Updaters**, **Cloud Sync & Store**, and **Game Launchers** — with undo support.
+- **One switch per app:** Every app has a single internet on/off switch. **Always allow** and daily limits are in the app's details, and Windows' own processes are listed separately.
 - **Interactive New-App Prompts:** Optionally get prompted whenever an executable without an explicit rule starts using the network (`Allow`, `Block`, or dismiss).
 
 ### Data Metering & Budgets
@@ -22,6 +23,8 @@ Gauge is built as a clean, reliable replacement for `simplewall` — combining p
 - **Local SQLite Persistence:** Rules, budgets, and historical daily totals are stored locally in `%LOCALAPPDATA%\Gauge\gauge.db` (WAL mode) with automatic midnight rollover.
 
 ### Native Desktop Experience
+- **First-run setup:** Four short steps cover your data plan, the tray icon, new-app notices and Administrator rights. Replay it from Settings.
+- **Runs next to the clock:** Closing the window keeps Gauge in the notification area, with live usage in its tooltip and pause/quit in its menu. Limit warnings and new apps arrive as Windows notifications. Opening Gauge again brings back the running copy.
 - **Monochrome Dark & Light Themes:** High-contrast black/white interface synced directly with the native Windows 11 title bar (`set_window_theme`) and zero white flash on startup.
 - **Real Windows App Icons:** Extracts embedded `.exe` icons natively (`ExtractIconExW`) with an in-memory PNG cache and clean monogram fallbacks for headless system binaries.
 - **Multi-Process Grouping:** Groups multi-process apps (Chrome, Edge, VS Code, Electron apps) by normalized executable path so each app has one clean rule.
@@ -35,9 +38,9 @@ Gauge is built as a clean, reliable replacement for `simplewall` — combining p
 | Shortcut | Action |
 |---|---|
 | `Ctrl + K` | Open command bar (search apps and actions) |
-| `Ctrl + F` | Jump to Applications and focus search |
-| `Ctrl + ,` | Open Settings (presets, backup/import, new-app prompts) |
-| `Ctrl + 1` – `4` | Switch directly between Overview, Applications, Data budget, and Activity |
+| `Ctrl + F` | Jump to Apps and focus search |
+| `Ctrl + ,` | Open Settings |
+| `Ctrl + 1` – `5` | Switch directly between Home, Apps, Limits, History, and Settings |
 
 ---
 
@@ -65,7 +68,7 @@ Gauge is structured as a **Rust Cargo workspace** so all core OS, storage, and f
 ```text
 ┌──────────────────────────────────────────────────────────────────┐
 │  Frontend (src/) — React 19 + TypeScript + Tailwind CSS v4       │
-│  Overview · Applications · Data Budget · Activity · Ctrl+K Bar   │
+│  Home · Apps · Limits · History · Settings · Ctrl+K Bar          │
 └───────────────────────────────▲──────────────────────────────────┘
                                 │  Tauri v2 IPC: invoke() commands
                                 │  + live push events (gauge:tick, gauge:new-app)
@@ -101,14 +104,16 @@ gauge/
 ├── src-tauri/                      # Thin Tauri v2 desktop host
 │   ├── tauri.conf.json             # Window settings, dark startup theme & bundle config
 │   └── src/
-│       ├── lib.rs                  # Startup wiring, lock-free 1s ticker & system tray
+│       ├── lib.rs                  # Startup wiring & lock-free 1s ticker
+│       ├── tray.rs                 # Tray icon, close-to-tray & Windows notifications
+│       ├── instance.rs             # Keeps Gauge to one running copy
 │       └── commands.rs             # Typed #[tauri::command] IPC endpoints
 ├── src/                            # React + TypeScript + Tailwind frontend
 │   ├── types.ts                    # TypeScript mirrors of Rust serde structs
 │   ├── api.ts                      # Typed Tauri invoke() and listen() client
 │   ├── App.tsx                     # Root desktop shell, shortcuts & state coordination
-│   ├── views/                      # OverviewView, AppsView, BudgetView, ActivityView
-│   ├── components/                 # AppSheet, CommandPalette, SettingsSheet, instruments, UI
+│   ├── views/                      # HomeView, AppsView, BudgetView, ActivityView, SettingsView
+│   ├── components/                 # Onboarding, AppSheet, CommandPalette, instruments, UI
 │   └── lib/                        # Native window hooks, icon loader, virtual rows, motion
 ├── scripts/
 │   ├── vs-env.ps1                  # Loads MSVC linker & Windows SDK into PowerShell
@@ -125,7 +130,7 @@ gauge/
 | Layer | Technologies |
 |---|---|
 | **Core Engine** | Rust (Edition 2024), `windows` (WFP, ETW, GDI, Shell, Threading), `rusqlite` (bundled SQLite), `sysinfo`, `chrono`, `serde`, `serde_json`, `png`, `base64` |
-| **Desktop Host** | Tauri v2 (Windows WebView2, native System Tray, `tauri-plugin-opener`) |
+| **Desktop Host** | Tauri v2 (Windows WebView2, native System Tray, `tauri-plugin-opener`, `tauri-plugin-notification`) |
 | **Frontend UI** | React 19, TypeScript, Tailwind CSS v4, Vite, Lucide Icons |
 | **Tooling** | Cargo, Bun |
 
@@ -153,7 +158,7 @@ bun install
 # 3. Load MSVC linker + Windows SDK paths into this PowerShell session (if link.exe isn't on PATH)
 .\scripts\vs-env.ps1
 
-# 4. Run the Rust unit test suite (22 tests — fast, no desktop window required)
+# 4. Run the Rust unit test suite (26 tests — fast, no desktop window required)
 cargo test -p gauge-core
 
 # 5. Launch Gauge in development mode (Vite HMR + Cargo)

@@ -15,13 +15,13 @@ export function ActivityView({ activity }: { activity: ActivityEntry[] }) {
   return (
     <div className="mx-auto max-w-[760px]">
       <div className="rise mb-8 flex items-baseline gap-3">
-        <h1 className="text-[44px] leading-none font-medium tracking-[-0.04em]">Activity</h1>
+        <h1 className="text-[44px] leading-none font-medium tracking-[-0.04em]">History</h1>
         <Roll value={String(activity.length)} className="text-[20px] text-faint" />
       </div>
 
       {activity.length === 0 ? (
         <p className="panel rise px-5 py-14 text-center text-mute" style={stagger(1)}>
-          Nothing yet. Rule changes, budget warnings and system events show up here.
+          Nothing yet. Changes you make and limit warnings show up here.
         </p>
       ) : (
         <ol>

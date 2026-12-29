@@ -2,7 +2,7 @@ import { createContext, useContext, useEffect, useState, type CSSProperties, typ
 import { Minus, Plus } from "lucide-react";
 import { formatSpeed } from "../api";
 import type { IconMap } from "../lib/useAppIcons";
-import type { AppEntry, RuleAction } from "../types";
+import type { AppEntry } from "../types";
 
 /** Stagger index for the `rise` entrance animation. */
 export const stagger = (i: number) => ({ "--i": i }) as CSSProperties;
@@ -43,14 +43,11 @@ export function Roll({ value, className = "" }: { value: string; className?: str
   );
 }
 
-type PillTone = "invert" | "solid" | "soft" | "hatch";
-
 export function Segmented<T extends string>({
   label,
   options,
   value,
   onChange,
-  tone = "invert",
   nav = false,
   className = "",
   itemClassName = "h-8 px-4 text-[13px]",
@@ -59,7 +56,6 @@ export function Segmented<T extends string>({
   options: readonly { key: T; label: ReactNode }[];
   value: T;
   onChange: (next: T) => void;
-  tone?: PillTone;
   nav?: boolean;
   className?: string;
   itemClassName?: string;
@@ -69,8 +65,7 @@ export function Segmented<T extends string>({
   return (
     <Root className={`seg ${className}`} role={nav ? undefined : "group"} aria-label={label}>
       <span
-        className={`seg-pill ${tone === "hatch" ? "hatch" : ""}`}
-        data-tone={tone}
+        className="seg-pill"
         style={{
           width: `calc((100% - 6px) / ${options.length})`,
           transform: `translateX(${index * 100}%)`,
@@ -96,36 +91,29 @@ export function Segmented<T extends string>({
   );
 }
 
-const RULE_OPTIONS = [
-  { key: "inherit", label: "Auto" },
-  { key: "allow", label: "Allow" },
-  { key: "block", label: "Block" },
-] as const;
-
-const RULE_TONES: Record<RuleAction, PillTone> = {
-  inherit: "soft",
-  allow: "solid",
-  block: "hatch",
-};
-
-export function RuleSwitch({
+/** The one control every app has: is it allowed on the internet? */
+export function InternetSwitch({
   app,
-  onChange,
-  large = false,
+  online,
+  onToggle,
 }: {
   app: AppEntry;
-  onChange: (id: string, next: RuleAction) => void;
-  large?: boolean;
+  online: boolean;
+  onToggle: (id: string) => void;
 }) {
   return (
-    <Segmented
-      label={`Rule for ${app.name}`}
-      options={RULE_OPTIONS}
-      value={app.rule}
-      onChange={(next) => onChange(app.id, next)}
-      tone={RULE_TONES[app.rule]}
-      itemClassName={large ? "h-9 text-[13.5px]" : "h-7 px-3 text-[12px]"}
-    />
+    <button
+      type="button"
+      role="switch"
+      aria-checked={online}
+      aria-label={`Internet for ${app.name}`}
+      title={online ? "Turn internet off" : "Turn internet on"}
+      onClick={() => onToggle(app.id)}
+      className="flex items-center gap-2.5 rounded-full"
+    >
+      <span className="w-6 text-right text-[12px] text-mute">{online ? "On" : "Off"}</span>
+      <span className="switch-track" />
+    </button>
   );
 }
 
@@ -203,27 +191,38 @@ export function AppIcon({
   );
 }
 
-export function AppTags({ app }: { app: AppEntry }) {
-  const capBlocked = !app.effectiveAllowed && app.capExceeded && app.rule === "inherit";
-  if (app.effectiveAllowed && !app.capExceeded) return null;
+export function AppTags({ app, online }: { app: AppEntry; online: boolean }) {
+  const text =
+    app.rule === "block"
+      ? null // The switch and the struck-through name already say it.
+      : app.capExceeded
+        ? online
+          ? "Over limit"
+          : "Stopped by limit"
+        : online
+          ? null
+          : "Waiting for you";
+  if (!text) return null;
   return (
     <span
       className={`swap shrink-0 rounded-[5px] border px-1.5 text-[11px] font-medium ${
-        app.effectiveAllowed ? "border-ink bg-ink text-bg" : "border-line-strong text-ink"
+        online ? "border-ink bg-ink text-bg" : "border-line-strong text-ink"
       }`}
     >
-      {app.effectiveAllowed ? "Over cap" : capBlocked ? "Blocked by cap" : "Blocked"}
+      {text}
     </span>
   );
 }
 
-/** Icon, name (struck through when blocked) and a detail line. Opens the app's details. */
+/** Icon, name (struck through when offline) and a detail line. Opens the app's details. */
 export function AppIdentity({
   app,
+  online,
   detail,
   onOpen,
 }: {
   app: AppEntry;
+  online: boolean;
   detail: string;
   onOpen: (id: string) => void;
 }) {
@@ -237,7 +236,7 @@ export function AppIdentity({
       <AppIcon app={app} />
       <span className="min-w-0">
         <span className="flex items-center gap-2">
-          <span className="strike truncate text-[14px] font-medium" data-on={!app.effectiveAllowed}>
+          <span className="strike truncate text-[14px] font-medium" data-on={!online}>
             {app.name}
           </span>
           {app.processCount > 1 && (
@@ -248,7 +247,7 @@ export function AppIdentity({
               ×{app.processCount}
             </span>
           )}
-          <AppTags app={app} />
+          <AppTags app={app} online={online} />
           {!app.isRunning && <span className="shrink-0 text-[11px] text-faint">Not running</span>}
         </span>
         <span className="block truncate text-[12px] text-faint" title={app.exePath}>

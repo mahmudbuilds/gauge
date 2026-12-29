@@ -161,6 +161,10 @@ pub struct SystemOverview {
     pub firewall_enabled: bool,
     pub firewall_mode: FirewallMode,
     pub prompt_new_apps: bool,
+    /// Closing the window keeps Gauge running in the notification area.
+    pub close_to_tray: bool,
+    /// False until first-run setup is finished or skipped.
+    pub onboarding_done: bool,
     pub engine_stage: EngineStage,
     pub firewall_note: String,
     pub active_wfp_filters: usize,

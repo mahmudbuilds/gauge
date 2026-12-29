@@ -1,4 +1,6 @@
 mod commands;
+mod instance;
+mod tray;
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -8,20 +10,29 @@ use std::time::{Duration, Instant};
 
 use commands::AppState;
 use gauge_core::{GaugeEngine, GaugeStore, NetworkMeter, ProcessScanner, WfpController};
-use tauri::{
-    Emitter, Manager, RunEvent,
-    menu::{Menu, MenuItem},
-    tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
-};
+use tauri::{Emitter, Manager, RunEvent, WindowEvent};
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    instance::wait_for_previous();
+    let Some(instance) = instance::Instance::claim() else {
+        return;
+    };
+
     let stop_flag = Arc::new(AtomicBool::new(false));
     let stop_for_setup = Arc::clone(&stop_flag);
     let stop_for_exit = Arc::clone(&stop_flag);
 
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_notification::init())
+        .on_window_event(|window, event| {
+            if let WindowEvent::CloseRequested { api, .. } = event {
+                if tray::hide_on_close(window.app_handle()) {
+                    api.prevent_close();
+                }
+            }
+        })
         .setup(move |app| {
             // 1. Open SQLite database inside %LOCALAPPDATA%\Gauge\gauge.db
             let db_path = resolve_db_path(app);
@@ -38,10 +49,20 @@ pub fn run() {
             let wfp = WfpController::open_live();
             engine.attach_wfp(wfp);
 
+            // Start-up problems are shown in the window, so don't notify about them too.
+            engine.take_new_alerts();
+
             let shared_engine = Arc::new(Mutex::new(engine));
             app.manage(AppState::new(Arc::clone(&shared_engine)));
 
-            // 3. Spawn a 1-second background ticker that drains network bytes, persists
+            // 4. Tray icon, and a listener that reopens the window when Gauge is started again.
+            let mut tray_status = tray::build(app)?;
+            let open_handle = app.handle().clone();
+            let _ = thread::Builder::new()
+                .name("gauge-instance".to_string())
+                .spawn(move || instance.listen(|| tray::show_main_window(&open_handle)));
+
+            // 5. Spawn a 1-second background ticker that drains network bytes, persists
             //    to SQLite, refreshes running apps every 5s, and emits `gauge:tick` to React.
             let app_handle = app.handle().clone();
             let ticker_engine = Arc::clone(&shared_engine);
@@ -83,7 +104,7 @@ pub fn run() {
                             None
                         };
 
-                        let (tick_payload, new_prompts) = {
+                        let (tick_payload, new_prompts, new_alerts) = {
                             match ticker_engine.lock() {
                                 Ok(mut guard) => {
                                     if let Some(live) = scanned_apps {
@@ -96,15 +117,23 @@ pub fn run() {
                                         elapsed_secs,
                                     );
                                     let prompts = guard.take_new_prompts();
-                                    (Some(tick), prompts)
+                                    (Some(tick), prompts, guard.take_new_alerts())
                                 }
-                                Err(_) => (None, Vec::new()),
+                                Err(_) => (None, Vec::new(), Vec::new()),
                             }
                         };
 
                         if let Some(payload) = tick_payload {
-                            let _ = app_handle.emit("gauge:tick", &payload);
+                            tray_status.update(&payload.overview);
+                            // Nobody sees ticks while Gauge sits in the tray, so don't wake the UI.
+                            let visible = app_handle
+                                .get_webview_window("main")
+                                .is_some_and(|window| window.is_visible().unwrap_or(true));
+                            if visible {
+                                let _ = app_handle.emit("gauge:tick", &payload);
+                            }
                         }
+                        tray::notify_if_unseen(&app_handle, &new_alerts, &new_prompts);
                         for prompt in new_prompts {
                             let _ = app_handle.emit("gauge:new-app", &prompt);
                         }
@@ -114,36 +143,6 @@ pub fn run() {
                     meter.stop();
                 });
 
-            // 4. Set up the Windows System Tray icon (`Open Gauge` / `Quit Gauge`)
-            let show_item = MenuItem::with_id(app, "show", "Open Gauge", true, None::<&str>)?;
-            let quit_item = MenuItem::with_id(app, "quit", "Quit Gauge", true, None::<&str>)?;
-            let tray_menu = Menu::with_items(app, &[&show_item, &quit_item])?;
-
-            let mut tray_builder = TrayIconBuilder::with_id("gauge-tray")
-                .tooltip("Gauge — Firewall & Data Manager")
-                .menu(&tray_menu)
-                .show_menu_on_left_click(false)
-                .on_menu_event(|app, event| match event.id.as_ref() {
-                    "show" => focus_main_window(app),
-                    "quit" => app.exit(0),
-                    _ => {}
-                })
-                .on_tray_icon_event(|tray, event| {
-                    if let TrayIconEvent::Click {
-                        button: MouseButton::Left,
-                        button_state: MouseButtonState::Up,
-                        ..
-                    } = event
-                    {
-                        focus_main_window(tray.app_handle());
-                    }
-                });
-
-            if let Some(icon) = app.default_window_icon() {
-                tray_builder = tray_builder.icon(icon.clone());
-            }
-
-            tray_builder.build(app)?;
             Ok(())
         })
         // Wire every IPC command the React frontend is allowed to invoke.
@@ -166,6 +165,9 @@ pub fn run() {
             commands::import_config_json,
             commands::reveal_app_in_explorer,
             commands::set_prompt_new_apps,
+            commands::set_close_to_tray,
+            commands::set_onboarding_done,
+            commands::quit_app,
             commands::list_pending_prompts,
             commands::resolve_app_prompt,
             commands::start_speed_test,
@@ -189,6 +191,11 @@ pub fn run() {
 }
 
 fn resolve_db_path(app: &tauri::App) -> PathBuf {
+    // Lets development builds run against a throwaway database.
+    #[cfg(debug_assertions)]
+    if let Some(dir) = std::env::var_os("GAUGE_DATA_DIR") {
+        return PathBuf::from(dir).join("gauge.db");
+    }
     if let Ok(mut dir) = app.path().app_local_data_dir() {
         dir.push("gauge.db");
         return dir;
@@ -200,12 +207,4 @@ fn resolve_db_path(app: &tauri::App) -> PathBuf {
         return dir;
     }
     PathBuf::from("gauge.db")
-}
-
-fn focus_main_window(app: &tauri::AppHandle) {
-    if let Some(window) = app.get_webview_window("main") {
-        let _ = window.unminimize();
-        let _ = window.show();
-        let _ = window.set_focus();
-    }
 }

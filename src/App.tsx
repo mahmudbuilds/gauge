@@ -1,13 +1,14 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { ArrowDown, ArrowUp, Moon, RotateCcw, Search, Settings2, Sun, X } from "lucide-react";
+import { ArrowDown, ArrowUp, Search, X } from "lucide-react";
 import { formatSpeed, gaugeApi } from "./api";
 import { AppSheet } from "./components/AppSheet";
 import { CommandPalette, type Command } from "./components/CommandPalette";
 import { KeepAlive } from "./components/KeepAlive";
 import { LogoGauge } from "./components/instruments";
-import { SettingsSheet } from "./components/SettingsSheet";
+import { Onboarding, dailyShare, type SetupChoices } from "./components/Onboarding";
 import { Tray, type Toast } from "./components/Tray";
 import { IconContext, Segmented, Switch } from "./components/ui";
+import { flippedRule, isOnline, isWindowsApp, usedToday, type AccessPolicy } from "./lib/apps";
 import { themeTransition, usePointerEffects } from "./lib/motion";
 import { useNativeWindow, useStable } from "./lib/native";
 import { useAppIcons } from "./lib/useAppIcons";
@@ -17,7 +18,6 @@ import type {
   DailyUsagePoint,
   DataBudgetConfig,
   DataSaverPreset,
-  FirewallMode,
   PendingAppPrompt,
   RuleAction,
   SpeedTestProgress,
@@ -26,37 +26,43 @@ import type {
 import { ActivityView } from "./views/ActivityView";
 import { AppsView } from "./views/AppsView";
 import { BudgetView } from "./views/BudgetView";
-import { OverviewView } from "./views/OverviewView";
+import { HomeView } from "./views/HomeView";
+import { SettingsView, type NewAppPolicy } from "./views/SettingsView";
 
 export type Theme = "dark" | "light";
-export type AppFilter = "all" | "running" | "blocked" | "custom";
-export type AppSort = "default" | "usage" | "speed" | "name";
+export type AppGroup = "yours" | "windows" | "offline";
+export type AppSort = "usage" | "speed" | "name";
 export interface TrafficSample {
   t: number;
   down: number;
   up: number;
 }
 
-type NavSection = "overview" | "apps" | "budget" | "activity";
+type NavSection = "home" | "apps" | "limits" | "history" | "settings";
 
 const SECTIONS: readonly { key: NavSection; label: string }[] = [
-  { key: "overview", label: "Overview" },
-  { key: "apps", label: "Applications" },
-  { key: "budget", label: "Data budget" },
-  { key: "activity", label: "Activity" },
+  { key: "home", label: "Home" },
+  { key: "apps", label: "Apps" },
+  { key: "limits", label: "Limits" },
+  { key: "history", label: "History" },
+  { key: "settings", label: "Settings" },
 ];
 
 /** A little over the 60 seconds the waveform shows. */
 const MAX_SAMPLES = 64;
 const TOAST_MS = 6000;
+/** A gap this long means Gauge was in the tray, so the old line no longer connects. */
+const GAP_MS = 5000;
+/** Data savers that suit a phone hotspot without stopping security updates. */
+const HOTSPOT_PRESETS = ["cloud-sync", "game-launchers"];
 const NO_SAMPLES: TrafficSample[] = [];
 
 const messageOf = (err: unknown) => (err instanceof Error ? err.message : String(err));
 
 const RULE_TOAST: Record<RuleAction, string> = {
-  inherit: "follows the default policy",
-  allow: "is always allowed",
-  block: "is blocked",
+  inherit: "follows your settings for new apps",
+  allow: "is always allowed online",
+  block: "is now offline",
 };
 
 /** Reuse the previous object for apps that didn't change, so memoised rows can skip. */
@@ -70,10 +76,15 @@ function mergeApps(prev: AppEntry[], next: AppEntry[]): AppEntry[] {
   });
 }
 
-type Overlay = "app" | "settings" | "palette" | null;
+const NO_POLICY: AccessPolicy = {
+  firewallMode: "allowByDefault",
+  budget: { monthlyCapGb: 1, dailyCapGb: 1, warnAtPercent: 80, autoBlockOnCap: false },
+};
+
+type Overlay = "app" | "palette" | null;
 
 export default function App() {
-  const [section, setSection] = useState<NavSection>("overview");
+  const [section, setSection] = useState<NavSection>("home");
   const [theme, setTheme] = useState<Theme>(() =>
     document.documentElement.dataset.theme === "light" ? "light" : "dark",
   );
@@ -90,19 +101,12 @@ export default function App() {
 
   // Apps view controls
   const [query, setQuery] = useState("");
-  const [filter, setFilter] = useState<AppFilter>("all");
-  const [sortBy, setSortBy] = useState<AppSort>("default");
-  const [editingCapId, setEditingCapId] = useState<string | null>(null);
-  const [capDraft, setCapDraft] = useState("");
+  const [group, setGroup] = useState<AppGroup>("yours");
+  const [sortBy, setSortBy] = useState<AppSort>("usage");
 
   // Budget form state
   const [budgetDraft, setBudgetDraft] = useState<DataBudgetConfig | null>(null);
   const [budgetSavedNote, setBudgetSavedNote] = useState(false);
-
-  // Two-step confirmation for emergency reset
-  const [confirmPanic, setConfirmPanic] = useState(false);
-  const panicTimer = useRef(0);
-  const themeButton = useRef<HTMLButtonElement>(null);
 
   const [presets, setPresets] = useState<DataSaverPreset[]>([]);
   const [prompts, setPrompts] = useState<PendingAppPrompt[]>([]);
@@ -136,8 +140,10 @@ export default function App() {
     scrollerRef.current?.scrollTo(0, 0);
   });
 
-  const toggleTheme = (origin: Element) => {
-    const next: Theme = theme === "dark" ? "light" : "dark";
+  const changeTheme = (next: Theme) => {
+    if (next === theme) return;
+    // Grow from what was clicked, or from the middle when it came from the keyboard.
+    const origin = document.querySelector("main button:hover") ?? document.documentElement;
     themeTransition(origin, () => {
       document.documentElement.dataset.theme = next;
       setTheme(next);
@@ -203,7 +209,9 @@ export default function App() {
     void gaugeApi.setWindowTheme(theme).catch(() => {});
   }, [theme]);
 
-  useNativeWindow({
+  const settingUp = overview?.onboardingDone === false;
+
+  useNativeWindow(settingUp ? {} : {
     k: () => setOverlay((now) => (now === "palette" ? null : "palette")),
     f: () => {
       setOverlay(null);
@@ -211,7 +219,10 @@ export default function App() {
       // Wait for the view (and any closing dialog) before moving focus.
       window.setTimeout(() => document.getElementById("app-search")?.focus(), 0);
     },
-    ",": () => setOverlay("settings"),
+    ",": () => {
+      setOverlay(null);
+      goTo("settings");
+    },
     ...Object.fromEntries(
       SECTIONS.map(({ key }, i) => [
         String(i + 1),
@@ -235,7 +246,7 @@ export default function App() {
         setApps((prev) => mergeApps(prev, tick.apps));
         const t = Date.now();
         setSamples((prev) => [
-          ...prev.slice(-(MAX_SAMPLES - 1)),
+          ...(t - (prev[prev.length - 1]?.t ?? t) > GAP_MS ? [] : prev.slice(-(MAX_SAMPLES - 1))),
           { t, down: tick.overview.rateDownBps, up: tick.overview.rateUpBps },
         ]);
         // Per-app history, kept only for apps with traffic in the window.
@@ -270,9 +281,9 @@ export default function App() {
 
   // Refresh history & activity when switching into those sections so they are always up to date.
   useEffect(() => {
-    if (section === "budget") {
+    if (section === "limits") {
       void gaugeApi.getDailyHistory(7).then(setHistory).catch(() => {});
-    } else if (section === "activity") {
+    } else if (section === "history") {
       void gaugeApi.listActivity().then(setActivity).catch(() => {});
     }
   }, [section]);
@@ -317,8 +328,6 @@ export default function App() {
     if (overview) void run(() => gaugeApi.setFirewallEnabled(!overview.firewallEnabled));
   };
 
-  const handleModeChange = (mode: FirewallMode) => void run(() => gaugeApi.setFirewallMode(mode));
-
   const handleRuleChange = useStable(async (appId: string, action: RuleAction) => {
     const app = apps.find((item) => item.id === appId);
     if (!app || app.rule === action) return;
@@ -330,28 +339,13 @@ export default function App() {
     }
   });
 
+  const handleToggleInternet = useStable((appId: string) => {
+    const app = apps.find((item) => item.id === appId);
+    if (app && overview) void handleRuleChange(appId, flippedRule(app, overview));
+  });
+
   const handleSetCap = (appId: string, mb: number | null) =>
     run(() => gaugeApi.setAppDailyCap(appId, mb));
-
-  const handleSaveCap = useStable(async (appId: string) => {
-    const trimmed = capDraft.trim();
-    const parsed = trimmed === "" ? null : Number.parseInt(trimmed, 10);
-    if (parsed !== null && !(parsed > 0)) return;
-    if (await handleSetCap(appId, parsed)) {
-      setEditingCapId(null);
-      setCapDraft("");
-    }
-  });
-
-  const startEditCap = useStable((app: AppEntry) => {
-    setEditingCapId(app.id);
-    setCapDraft(app.dailyCapMb ? String(app.dailyCapMb) : "");
-  });
-
-  const cancelEditCap = useStable(() => {
-    setEditingCapId(null);
-    setCapDraft("");
-  });
 
   const handleStartSpeedTest = async () => {
     setError(null);
@@ -380,7 +374,7 @@ export default function App() {
     const before = matches.map(({ id, rule }) => ({ id, rule }));
     if (await run(() => gaugeApi.applyPreset(preset.id, block))) {
       notify(
-        `${preset.name} ${block ? "blocked" : "unblocked"}`,
+        `${preset.name} ${block ? "turned off" : "back online"}`,
         () =>
           void run(async () => {
             for (const { id, rule } of before) await gaugeApi.setAppRule(id, rule);
@@ -395,11 +389,6 @@ export default function App() {
     }
   };
 
-  const handleTogglePrompts = async () => {
-    const enabled = !overview?.promptNewApps;
-    if ((await run(() => gaugeApi.setPromptNewApps(enabled))) && !enabled) setPrompts([]);
-  };
-
   const handleExport = async () => {
     try {
       const url = URL.createObjectURL(
@@ -410,7 +399,7 @@ export default function App() {
       link.download = `gauge-config-${new Date().toLocaleDateString("sv")}.json`;
       link.click();
       window.setTimeout(() => URL.revokeObjectURL(url), 10_000);
-      notify("Config exported");
+      notify("Backup saved to your Downloads folder");
     } catch (err) {
       setError(messageOf(err));
     }
@@ -422,8 +411,8 @@ export default function App() {
       const result = await gaugeApi.importConfig(await file.text());
       await loadAll();
       notify(
-        `Imported ${result.importedRules} rules and ${result.importedCaps} caps${
-          result.budgetUpdated ? ", and updated the budget" : ""
+        `Loaded ${result.importedRules} app choices and ${result.importedCaps} app limits${
+          result.budgetUpdated ? ", and your data limits" : ""
         }`,
       );
     } catch (err) {
@@ -454,47 +443,74 @@ export default function App() {
     }
   };
 
-  const handlePanicReset = async () => {
-    if (!confirmPanic) {
-      setConfirmPanic(true);
-      panicTimer.current = window.setTimeout(() => setConfirmPanic(false), 4000);
-      return;
+  const handlePolicyChange = (policy: NewAppPolicy) =>
+    void run(async () => {
+      await gaugeApi.setPromptNewApps(policy !== "allow");
+      await gaugeApi.setFirewallMode(policy === "block" ? "blockByDefault" : "allowByDefault");
+      if (policy === "allow") setPrompts([]);
+    });
+
+  const handleToggleTray = () =>
+    void run(() => gaugeApi.setCloseToTray(!(overview?.closeToTray ?? true)));
+
+  const handleReset = async () => {
+    if (await run(gaugeApi.panicReset)) {
+      setPrompts([]);
+      notify("Everything can connect again. Protection is off.");
     }
-    window.clearTimeout(panicTimer.current);
-    setConfirmPanic(false);
-    await run(gaugeApi.panicReset);
   };
 
-  const filteredApps = useMemo(() => {
+  const handleFinishSetup = async (choices: SetupChoices, elevate: boolean) => {
+    if (!overview) return;
+    setElevating(elevate);
+    const saved = await run(async () => {
+      if (choices.monthlyGb !== overview.budget.monthlyCapGb) {
+        const next = await gaugeApi.updateBudget({
+          ...overview.budget,
+          monthlyCapGb: choices.monthlyGb,
+          dailyCapGb: dailyShare(choices.monthlyGb),
+        });
+        setBudgetDraft(next.budget);
+      }
+      if (choices.tellMe !== overview.promptNewApps) await gaugeApi.setPromptNewApps(choices.tellMe);
+      if (choices.closeToTray !== overview.closeToTray) await gaugeApi.setCloseToTray(choices.closeToTray);
+      if (choices.hotspot) {
+        for (const id of HOTSPOT_PRESETS) await gaugeApi.applyPreset(id, true);
+      }
+      await gaugeApi.setOnboardingDone(true);
+    });
+    if (saved && elevate) await handleRelaunchAsAdmin();
+    else setElevating(false);
+  };
+
+  const groups = useMemo(() => {
+    const offline = overview ? apps.filter((app) => !isOnline(app, overview)) : [];
+    return {
+      yours: apps.filter((app) => !isWindowsApp(app)),
+      windows: apps.filter(isWindowsApp),
+      offline,
+    };
+  }, [apps, overview]);
+
+  const visibleApps = useMemo(() => {
     const needle = query.trim().toLowerCase();
-    const filtered = apps.filter((app) => {
-      if (filter === "running" && !app.isRunning) return false;
-      if (filter === "blocked" && app.effectiveAllowed) return false;
-      if (filter === "custom" && app.rule === "inherit") return false;
-      if (!needle) return true;
-      return (
-        app.name.toLowerCase().includes(needle) ||
-        app.exeName.toLowerCase().includes(needle) ||
-        app.exePath.toLowerCase().includes(needle)
-      );
-    });
-
-    if (sortBy === "default") return filtered;
-
-    return [...filtered].sort((a, b) => {
-      if (sortBy === "usage") {
-        const aTotal = a.downloadBytesToday + a.uploadBytesToday;
-        const bTotal = b.downloadBytesToday + b.uploadBytesToday;
-        return bTotal - aTotal || a.name.localeCompare(b.name);
-      }
-      if (sortBy === "speed") {
-        const aRate = a.rateDownBps + a.rateUpBps;
-        const bRate = b.rateDownBps + b.rateUpBps;
-        return bRate - aRate || a.name.localeCompare(b.name);
-      }
-      return a.name.localeCompare(b.name);
-    });
-  }, [apps, filter, query, sortBy]);
+    // Searching looks everywhere, so nobody has to know which group an app is in.
+    const pool = needle
+      ? apps.filter((app) => `${app.name}\n${app.exePath}`.toLowerCase().includes(needle))
+      : groups[group];
+    const rank: Record<AppSort, (app: AppEntry) => number> = {
+      usage: usedToday,
+      speed: (app) => app.rateDownBps + app.rateUpBps,
+      name: () => 0,
+    };
+    const score = rank[sortBy];
+    return [...pool].sort(
+      (a, b) =>
+        score(b) - score(a) ||
+        (sortBy === "name" ? 0 : Number(b.isRunning) - Number(a.isRunning)) ||
+        a.name.localeCompare(b.name),
+    );
+  }, [apps, groups, group, query, sortBy]);
 
   const cappedApps = useMemo(() => apps.filter((app) => app.dailyCapMb !== null), [apps]);
 
@@ -515,10 +531,21 @@ export default function App() {
   }, [history, apps, overview]);
 
   if (loading) return <BootScreen />;
+  if (overview && settingUp) {
+    return (
+      <Onboarding
+        overview={overview}
+        busy={elevating}
+        error={error}
+        onFinish={handleFinishSetup}
+        onSkip={() => void run(() => gaugeApi.setOnboardingDone(true))}
+      />
+    );
+  }
 
   const perApp = overview?.meteringStatus === "activeEtw";
   const enforcing = overview?.engineStage === "activeWfp";
-  const protection = !overview?.firewallEnabled ? "paused" : enforcing ? "active" : "not enforced";
+  const protection = !overview?.firewallEnabled ? "paused" : enforcing ? "active" : "needs permission";
   const detailApp = apps.find((app) => app.id === detailId) ?? null;
 
   const commands: Command[] = [
@@ -532,9 +559,9 @@ export default function App() {
     {
       id: "theme",
       label: theme === "dark" ? "Switch to white theme" : "Switch to black theme",
-      run: () => themeButton.current && toggleTheme(themeButton.current),
+      run: () => changeTheme(theme === "dark" ? "light" : "dark"),
     },
-    { id: "settings", label: "Open settings", run: () => setOverlay("settings") },
+    { id: "quit", label: "Quit Gauge", run: () => void gaugeApi.quit() },
   ];
 
   return (
@@ -571,26 +598,6 @@ export default function App() {
           >
             <Search className="h-4 w-4" />
           </button>
-          <button
-            type="button"
-            className="btn btn-icon"
-            onClick={() => setOverlay("settings")}
-            disabled={!overview}
-            aria-label="Settings"
-            title="Settings"
-          >
-            <Settings2 className="h-4 w-4" />
-          </button>
-          <button
-            type="button"
-            className="btn btn-icon"
-            ref={themeButton}
-            onClick={(e) => toggleTheme(e.currentTarget)}
-            aria-label={theme === "dark" ? "Switch to white theme" : "Switch to black theme"}
-            title={theme === "dark" ? "White theme" : "Black theme"}
-          >
-            {theme === "dark" ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
-          </button>
         </div>
       </header>
 
@@ -609,8 +616,8 @@ export default function App() {
             (overview && overview.engineStage !== "activeWfp")) && (
             <Notice>
               <span className="min-w-0 flex-1">
-                Protection is not enforced yet. Gauge needs Administrator rights to block apps with
-                Windows Filtering Platform and measure per-app traffic.
+                Gauge can't block apps or measure each one's data yet. Windows needs you to run it
+                as Administrator.
               </span>
               <button
                 type="button"
@@ -641,49 +648,49 @@ export default function App() {
           )}
 
           {overview && (
-            <KeepAlive active={section === "overview"}>
-            <OverviewView
-              overview={overview}
-              apps={apps}
-              samples={samples}
-              theme={theme}
-              speedTest={speedTest}
-              onStartSpeedTest={handleStartSpeedTest}
-              onCancelSpeedTest={handleCancelSpeedTest}
-              onModeChange={handleModeChange}
-              onRuleChange={handleRuleChange}
-              onOpenApps={() => goTo("apps")}
-              onOpenApp={openApp}
-            />
+            <KeepAlive active={section === "home"}>
+              <HomeView
+                overview={overview}
+                apps={apps}
+                samples={samples}
+                theme={theme}
+                speedTest={speedTest}
+                onStartSpeedTest={handleStartSpeedTest}
+                onCancelSpeedTest={handleCancelSpeedTest}
+                onToggleInternet={handleToggleInternet}
+                onOpenApps={() => goTo("apps")}
+                onOpenLimits={() => goTo("limits")}
+                onOpenApp={openApp}
+              />
             </KeepAlive>
           )}
 
           {overview && (
             <KeepAlive active={section === "apps"}>
-            <AppsView
-              apps={filteredApps}
-              query={query}
-              onQueryChange={setQuery}
-              filter={filter}
-              onFilterChange={setFilter}
-              sortBy={sortBy}
-              onSortChange={setSortBy}
-              editingCapId={editingCapId}
-              capDraft={capDraft}
-              onStartEditCap={startEditCap}
-              onCapDraftChange={setCapDraft}
-              onCancelEditCap={cancelEditCap}
-              onSaveCap={handleSaveCap}
-              onRuleChange={handleRuleChange}
-              onOpenApp={openApp}
-              onRescan={handleRefreshProcesses}
-              rescanning={refreshing}
-            />
+              <AppsView
+                apps={visibleApps}
+                counts={{
+                  yours: groups.yours.length,
+                  windows: groups.windows.length,
+                  offline: groups.offline.length,
+                }}
+                policy={overview}
+                query={query}
+                onQueryChange={setQuery}
+                group={group}
+                onGroupChange={setGroup}
+                sortBy={sortBy}
+                onSortChange={setSortBy}
+                onToggleInternet={handleToggleInternet}
+                onOpenApp={openApp}
+                onRescan={handleRefreshProcesses}
+                rescanning={refreshing}
+              />
             </KeepAlive>
           )}
 
           {overview && budgetDraft && (
-            <KeepAlive active={section === "budget"}>
+            <KeepAlive active={section === "limits"}>
             <BudgetView
               overview={overview}
               draft={budgetDraft}
@@ -702,8 +709,27 @@ export default function App() {
           )}
 
           {overview && (
-            <KeepAlive active={section === "activity"}>
+            <KeepAlive active={section === "history"}>
               <ActivityView activity={activity} />
+            </KeepAlive>
+          )}
+
+          {overview && (
+            <KeepAlive active={section === "settings"}>
+              <SettingsView
+                overview={overview}
+                theme={theme}
+                undecidedRunning={apps.filter((app) => app.isRunning && app.rule === "inherit").length}
+                onToggleProtection={handleToggleFirewall}
+                onPolicyChange={handlePolicyChange}
+                onToggleTray={handleToggleTray}
+                onThemeChange={changeTheme}
+                onExport={handleExport}
+                onImport={handleImport}
+                onShowSetup={() => void run(() => gaugeApi.setOnboardingDone(false))}
+                onReset={handleReset}
+                onQuit={() => void gaugeApi.quit()}
+              />
             </KeepAlive>
           )}
         </div>
@@ -724,31 +750,12 @@ export default function App() {
           <span className="min-w-0 flex-1 truncate">
             {enforcing
               ? overview.firewallEnabled
-                ? `Blocking on, ${overview.activeWfpFilters} Windows ${
-                    overview.activeWfpFilters === 1 ? "filter" : "filters"
-                  } installed`
+                ? groups.offline.length === 0
+                  ? "Every app can connect"
+                  : `${groups.offline.length} ${groups.offline.length === 1 ? "app is" : "apps are"} offline`
                 : "Protection paused, everything can connect"
-              : overview.meteringStatus === "elevationRequired"
-                ? "Rules are saved but not enforced"
-                : overview.firewallNote}
+              : "Your choices are saved but not applied yet"}
           </span>
-          <button
-            type="button"
-            className={`btn btn-sm ${confirmPanic ? "btn-solid" : ""}`}
-            onClick={handlePanicReset}
-          >
-            {confirmPanic && (
-              <span className="drain absolute inset-x-0 bottom-0 h-[3px] origin-left animate-[drain_4s_linear_forwards] bg-current" />
-            )}
-            <span
-              key={String(confirmPanic)}
-              className="swap flex items-center gap-1.5"
-              aria-live="polite"
-            >
-              <RotateCcw className="h-3.5 w-3.5" />
-              {confirmPanic ? "Click again to clear all rules" : "Emergency reset"}
-            </span>
-          </button>
         </footer>
       )}
 
@@ -760,6 +767,7 @@ export default function App() {
       />
       <AppSheet
         app={detailApp}
+        policy={overview ?? NO_POLICY}
         open={overlay === "app" && detailApp !== null}
         samples={(detailId && appSamples.current.get(detailId)) || NO_SAMPLES}
         theme={theme}
@@ -769,16 +777,6 @@ export default function App() {
         onSetCap={handleSetCap}
         onReveal={handleReveal}
       />
-      {overview && (
-        <SettingsSheet
-          overview={overview}
-          open={overlay === "settings"}
-          onClose={() => closeOverlay("settings")}
-          onTogglePrompts={handleTogglePrompts}
-          onExport={handleExport}
-          onImport={handleImport}
-        />
-      )}
       <CommandPalette
         open={overlay === "palette"}
         onClose={() => closeOverlay("palette")}

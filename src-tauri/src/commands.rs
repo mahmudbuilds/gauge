@@ -207,6 +207,31 @@ pub fn set_prompt_new_apps(
     Ok(engine.set_prompt_new_apps(enabled))
 }
 
+/// Chooses whether the window's close button hides Gauge in the tray or quits it.
+#[tauri::command]
+pub fn set_close_to_tray(
+    enabled: bool,
+    state: State<'_, AppState>,
+) -> Result<SystemOverview, String> {
+    let mut engine = state.engine.lock().map_err(|_| "Engine lock poisoned".to_string())?;
+    Ok(engine.set_close_to_tray(enabled))
+}
+
+/// Records that first-run setup is finished, or asks for it to be shown again.
+#[tauri::command]
+pub fn set_onboarding_done(
+    done: bool,
+    state: State<'_, AppState>,
+) -> Result<SystemOverview, String> {
+    let mut engine = state.engine.lock().map_err(|_| "Engine lock poisoned".to_string())?;
+    Ok(engine.set_onboarding_done(done))
+}
+
+#[tauri::command]
+pub fn quit_app(app: AppHandle) {
+    app.exit(0);
+}
+
 #[tauri::command]
 pub fn list_pending_prompts(state: State<'_, AppState>) -> Result<Vec<PendingAppPrompt>, String> {
     let engine = state.engine.lock().map_err(|_| "Engine lock poisoned".to_string())?;
@@ -301,19 +326,23 @@ pub fn relaunch_as_admin(app: AppHandle) -> Result<(), String> {
             .chain(std::iter::once(0))
             .collect();
 
+        let args: Vec<u16> = format!("{} {}\0", crate::instance::WAIT_ARG, std::process::id())
+            .encode_utf16()
+            .collect();
+
         let result = unsafe {
             ShellExecuteW(
                 HWND::default(),
                 w!("runas"),
                 PCWSTR(exe_wide.as_ptr()),
-                PCWSTR::null(),
+                PCWSTR(args.as_ptr()),
                 PCWSTR::null(),
                 SW_SHOWNORMAL,
             )
         };
 
         if result.0 <= 32 {
-            return Err("Elevation cancelled or blocked by Windows UAC.".to_string());
+            return Err("Windows didn't give Gauge permission. You can try again any time.".to_string());
         }
 
         // Exit the non-elevated instance cleanly now that the elevated one is launching.

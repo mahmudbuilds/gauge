@@ -44,13 +44,13 @@ export function Tray({
           </div>
           <div className="mt-4 grid grid-cols-3 gap-2">
             <button type="button" className="btn btn-sm" onClick={() => onResolve(prompt.appId, "inherit")}>
-              Auto
+              Not now
             </button>
             <button type="button" className="btn btn-sm" onClick={() => onResolve(prompt.appId, "block")}>
               Block
             </button>
             <button type="button" className="btn btn-solid btn-sm" onClick={() => onResolve(prompt.appId, "allow")}>
-              Allow
+              Keep online
             </button>
           </div>
         </section>

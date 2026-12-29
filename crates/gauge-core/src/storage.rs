@@ -20,6 +20,12 @@ pub struct PersistedSettings {
     pub firewall_enabled: bool,
     pub firewall_mode: FirewallMode,
     pub prompt_new_apps: bool,
+    /// Closing the window hides Gauge in the notification area instead of quitting.
+    pub close_to_tray: bool,
+    /// First-run setup has been finished or skipped.
+    pub onboarding_done: bool,
+    /// The one-time "Gauge is still running" notification has been shown.
+    pub tray_hint_shown: bool,
     pub budget: DataBudgetConfig,
 }
 
@@ -29,6 +35,9 @@ impl Default for PersistedSettings {
             firewall_enabled: true,
             firewall_mode: FirewallMode::AllowByDefault,
             prompt_new_apps: false,
+            close_to_tray: true,
+            onboarding_done: false,
+            tray_hint_shown: false,
             budget: DataBudgetConfig::default(),
         }
     }
@@ -137,6 +146,15 @@ impl GaugeStore {
         if let Some(v) = self.get_setting("prompt_new_apps")? {
             settings.prompt_new_apps = v == "true";
         }
+        if let Some(v) = self.get_setting("close_to_tray")? {
+            settings.close_to_tray = v != "false";
+        }
+        if let Some(v) = self.get_setting("onboarding_done")? {
+            settings.onboarding_done = v == "true";
+        }
+        if let Some(v) = self.get_setting("tray_hint_shown")? {
+            settings.tray_hint_shown = v == "true";
+        }
         if let Some(v) = self.get_setting("monthly_cap_gb")? {
             if let Ok(parsed) = v.parse::<f64>() {
                 settings.budget.monthly_cap_gb = parsed.max(1.0);
@@ -169,6 +187,9 @@ impl GaugeStore {
             ("firewall_enabled", settings.firewall_enabled.to_string()),
             ("firewall_mode", mode_str.to_string()),
             ("prompt_new_apps", settings.prompt_new_apps.to_string()),
+            ("close_to_tray", settings.close_to_tray.to_string()),
+            ("onboarding_done", settings.onboarding_done.to_string()),
+            ("tray_hint_shown", settings.tray_hint_shown.to_string()),
             ("monthly_cap_gb", settings.budget.monthly_cap_gb.to_string()),
             ("daily_cap_gb", settings.budget.daily_cap_gb.to_string()),
             ("warn_at_percent", settings.budget.warn_at_percent.to_string()),
@@ -523,6 +544,9 @@ mod tests {
             firewall_enabled: false,
             firewall_mode: FirewallMode::BlockByDefault,
             prompt_new_apps: true,
+            close_to_tray: false,
+            onboarding_done: true,
+            tray_hint_shown: true,
             budget: DataBudgetConfig {
                 monthly_cap_gb: 250.0,
                 daily_cap_gb: 8.5,

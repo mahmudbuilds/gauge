@@ -28,6 +28,12 @@ if ($Admin) {
     }
 }
 
+# Closing the window keeps Gauge in the tray, and Windows won't let Cargo replace a running .exe.
+if (Get-Process -Name "gauge" -ErrorAction SilentlyContinue) {
+    Write-Warning "Gauge is still running next to the clock. Right-click its icon, choose Quit Gauge, then run this again."
+    exit 1
+}
+
 Push-Location $repoRoot
 
 $viteProc = $null

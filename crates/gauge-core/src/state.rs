@@ -30,6 +30,9 @@ pub struct GaugeEngine {
     firewall_enabled: bool,
     firewall_mode: FirewallMode,
     prompt_new_apps: bool,
+    close_to_tray: bool,
+    onboarding_done: bool,
+    tray_hint_shown: bool,
     engine_stage: EngineStage,
     metering_status: MeteringStatus,
     metering_note: String,
@@ -48,6 +51,7 @@ pub struct GaugeEngine {
     cap_warned_apps: HashSet<String>,
     budget: DataBudgetConfig,
     activity: Vec<ActivityEntry>,
+    newly_raised_alerts: Vec<ActivityEntry>,
     next_event_id: u64,
     store: Option<GaugeStore>,
     wfp: WfpController,
@@ -92,6 +96,9 @@ impl GaugeEngine {
             firewall_enabled: true,
             firewall_mode: FirewallMode::AllowByDefault,
             prompt_new_apps: false,
+            close_to_tray: true,
+            onboarding_done: false,
+            tray_hint_shown: false,
             engine_stage: EngineStage::Preview,
             metering_status: MeteringStatus::Idle,
             metering_note: "Waiting for network meter".to_string(),
@@ -110,6 +117,7 @@ impl GaugeEngine {
             cap_warned_apps: HashSet::new(),
             budget: DataBudgetConfig::default(),
             activity: Vec::new(),
+            newly_raised_alerts: Vec::new(),
             next_event_id: 1,
             store: None,
             wfp: WfpController::new_preview(),
@@ -134,6 +142,9 @@ impl GaugeEngine {
         engine.firewall_enabled = settings.firewall_enabled;
         engine.firewall_mode = settings.firewall_mode;
         engine.prompt_new_apps = settings.prompt_new_apps;
+        engine.close_to_tray = settings.close_to_tray;
+        engine.onboarding_done = settings.onboarding_done;
+        engine.tray_hint_shown = settings.tray_hint_shown;
         engine.budget = settings.budget;
         engine.current_date = today;
         engine.today_usage = today_usage;
@@ -608,6 +619,8 @@ impl GaugeEngine {
             firewall_enabled: self.firewall_enabled,
             firewall_mode: self.firewall_mode,
             prompt_new_apps: self.prompt_new_apps,
+            close_to_tray: self.close_to_tray,
+            onboarding_done: self.onboarding_done,
             engine_stage: self.engine_stage,
             firewall_note: self.wfp.note().to_string(),
             active_wfp_filters: self.wfp.active_filter_count(),
@@ -742,6 +755,39 @@ impl GaugeEngine {
         };
         self.record_activity("Prompts", detail, ActivityKind::ModeChange);
         self.overview()
+    }
+
+    /// Whether closing the window should hide Gauge instead of quitting it.
+    pub fn close_to_tray(&self) -> bool {
+        self.close_to_tray
+    }
+
+    pub fn set_close_to_tray(&mut self, enabled: bool) -> SystemOverview {
+        self.close_to_tray = enabled;
+        self.persist_settings();
+        self.overview()
+    }
+
+    /// Marks first-run setup as finished (`true`) or due to be shown again (`false`).
+    pub fn set_onboarding_done(&mut self, done: bool) -> SystemOverview {
+        self.onboarding_done = done;
+        self.persist_settings();
+        self.overview()
+    }
+
+    /// True exactly once per install: the first time Gauge hides in the notification area.
+    pub fn claim_tray_hint(&mut self) -> bool {
+        if self.tray_hint_shown {
+            return false;
+        }
+        self.tray_hint_shown = true;
+        self.persist_settings();
+        true
+    }
+
+    /// Drains alerts raised since the last call (used by Tauri for Windows notifications).
+    pub fn take_new_alerts(&mut self) -> Vec<ActivityEntry> {
+        std::mem::take(&mut self.newly_raised_alerts)
     }
 
     /// Returns all unresolved "New app wants internet" prompts, newest first.
@@ -1041,6 +1087,9 @@ impl GaugeEngine {
             firewall_enabled: self.firewall_enabled,
             firewall_mode: self.firewall_mode,
             prompt_new_apps: self.prompt_new_apps,
+            close_to_tray: self.close_to_tray,
+            onboarding_done: self.onboarding_done,
+            tray_hint_shown: self.tray_hint_shown,
             budget: self.budget.clone(),
         };
         if let Some(store) = self.store.as_mut() {
@@ -1095,6 +1144,9 @@ impl GaugeEngine {
             kind,
         };
         self.next_event_id += 1;
+        if kind == ActivityKind::Alert {
+            self.newly_raised_alerts.push(entry.clone());
+        }
         self.activity.push(entry);
 
         if self.activity.len() > MAX_ACTIVITY_LOG {
@@ -1123,6 +1175,48 @@ mod tests {
             exe_path: path.to_string(),
             process_count: 2,
         }
+    }
+
+    #[test]
+    fn tray_and_onboarding_choices_survive_a_restart() {
+        let path = std::env::temp_dir().join(format!("gauge-shell-{}.db", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        {
+            let mut engine = GaugeEngine::new_empty_with_store(GaugeStore::open(&path).unwrap());
+            assert!(engine.overview().close_to_tray);
+            assert!(!engine.overview().onboarding_done);
+            assert!(engine.claim_tray_hint());
+            assert!(!engine.claim_tray_hint());
+            engine.set_close_to_tray(false);
+            engine.set_onboarding_done(true);
+        }
+        {
+            let mut engine = GaugeEngine::new_empty_with_store(GaugeStore::open(&path).unwrap());
+            assert!(!engine.close_to_tray());
+            assert!(engine.overview().onboarding_done);
+            assert!(!engine.claim_tray_hint());
+        }
+        for suffix in ["", "-wal", "-shm"] {
+            let _ = std::fs::remove_file(format!("{}{suffix}", path.display()));
+        }
+    }
+
+    #[test]
+    fn crossing_a_limit_raises_one_alert_to_notify() {
+        let mut engine = GaugeEngine::new_empty();
+        let chrome = sample_app("Chrome", r"C:\Apps\chrome.exe");
+        engine.register_app_for_test(chrome.clone());
+        engine.set_app_daily_cap(&chrome.id, Some(1)).unwrap();
+        assert!(engine.take_new_alerts().is_empty());
+
+        for _ in 0..2 {
+            let deltas = HashMap::from([(chrome.id.clone(), (2 * 1024 * 1024, 0))]);
+            engine.apply_traffic_tick(deltas, HashMap::new(), None, 1.0);
+        }
+        let alerts = engine.take_new_alerts();
+        assert_eq!(alerts.len(), 1);
+        assert_eq!(alerts[0].subject, "Chrome");
+        assert!(engine.take_new_alerts().is_empty());
     }
 
     #[test]

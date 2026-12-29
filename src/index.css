@@ -236,23 +236,10 @@
     border-radius: inherit;
     transition: transform 260ms var(--ease-out);
   }
-  .seg-pill[data-tone="invert"] {
+  .seg-pill {
     z-index: 2;
     background: #fff;
     mix-blend-mode: difference;
-  }
-  /* Same look without blending, for the many selectors in app rows. */
-  .seg-pill[data-tone="solid"] {
-    background: var(--ink);
-  }
-  .seg-pill[data-tone="solid"] ~ button[data-active="true"] {
-    color: var(--bg);
-  }
-  .seg-pill[data-tone="soft"] {
-    background: var(--raised);
-  }
-  .seg-pill[data-tone="hatch"] {
-    box-shadow: inset 0 0 0 1px var(--ink);
   }
   .seg > button {
     position: relative;
@@ -300,6 +287,34 @@
   }
   [role="switch"]:active > .switch-track::after {
     scale: 1.2 0.9;
+  }
+
+  /* ---------- Radio ---------- */
+  .radio {
+    appearance: none;
+    flex-shrink: 0;
+    width: 18px;
+    height: 18px;
+    border-radius: 50%;
+    border: 1px solid var(--line-strong);
+    transition: border-width 200ms var(--ease-out), border-color 200ms;
+  }
+  .radio:checked {
+    border-width: 5px;
+    border-color: var(--ink);
+  }
+
+  /* ---------- First-run setup ---------- */
+  .step-in {
+    animation: rise 480ms var(--ease-out) backwards;
+  }
+  .tray-ping::after {
+    content: "";
+    position: absolute;
+    inset: -2px;
+    border-radius: 50%;
+    border: 1.5px solid var(--ink);
+    animation: ping 2.4s var(--ease-out) infinite;
   }
 
   /* ---------- Blocked names get struck through, left to right ---------- */
@@ -498,9 +513,11 @@
     transform: scaleY(0);
   }
 }
-@keyframes drain {
-  to {
-    transform: scaleX(0);
+@keyframes ping {
+  60%,
+  100% {
+    opacity: 0;
+    transform: scale(1.8);
   }
 }
 @keyframes eq {
@@ -582,9 +599,5 @@
     animation-iteration-count: 1 !important;
     transition-duration: 1ms !important;
     transition-delay: 0ms !important;
-  }
-  /* This one is a countdown, not decoration. */
-  .drain {
-    animation-duration: 4s !important;
   }
 }

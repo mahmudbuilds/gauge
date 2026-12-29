@@ -25,19 +25,19 @@ C:\gauge\
 ├── src-tauri/                  # Layer 2: Thin Windows desktop shell (Tauri v2)
 │   ├── tauri.conf.json         # Window size, dark initial theme, bundle metadata
 │   └── src/
-│       ├── lib.rs              # Startup, lock-free 1s background ticker, system tray
+│       ├── lib.rs              # Startup, lock-free 1s background ticker
 │       └── commands.rs         # #[tauri::command] IPC endpoints called by React
 └── src/                        # Layer 3: React + TypeScript + Tailwind UI (WebView2)
     ├── types.ts                # TypeScript mirrors of Rust model.rs
     ├── api.ts                  # Typed invoke() & listen() bridge
     ├── App.tsx                 # Root shell, keyboard shortcuts & state
-    ├── views/                  # OverviewView, AppsView, BudgetView, ActivityView
-    ├── components/             # AppSheet, CommandPalette, SettingsSheet, instruments
+    ├── views/                  # HomeView, AppsView, BudgetView, ActivityView, SettingsView
+    ├── components/             # Onboarding, AppSheet, CommandPalette, instruments
     └── lib/                    # Native window hooks, virtualized rows, icon loader
 ```
 
 **Why this separation pays off:**
-1. **Fast unit tests:** `cargo test -p gauge-core` compiles and runs 22 tests in milliseconds without building WebView2 or opening a window.
+1. **Fast unit tests:** `cargo test -p gauge-core` compiles and runs 26 tests in milliseconds without building WebView2 or opening a window.
 2. **Safe testing of OS features:** Policy planning (`compile_firewall_plan`), ETW packet parsing (`parse_kernel_network_event`), SQLite persistence (`open_in_memory`), and icon PNG encoding are all tested in pure Rust without mutating your live Windows firewall.
 3. **Future-proof:** Moving the engine into a Windows Background Service later only requires adding `crates/gauge-service` that imports `gauge-core`.
 
@@ -131,7 +131,7 @@ Run all commands from `C:\gauge`:
 # Load MSVC link.exe + Windows SDK paths into this PowerShell session
 .\scripts\vs-env.ps1
 
-# Run all 22 Rust unit tests (fast feedback loop)
+# Run all 26 Rust unit tests (fast feedback loop)
 cargo test -p gauge-core
 
 # Check both Rust crates without linking a full binary

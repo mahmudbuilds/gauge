@@ -52,6 +52,9 @@ export const gaugeApi = {
   importConfig: (json: string) => invoke<ConfigImportResult>("import_config_json", { json }),
   setPromptNewApps: (enabled: boolean) =>
     invoke<SystemOverview>("set_prompt_new_apps", { enabled }),
+  setCloseToTray: (enabled: boolean) => invoke<SystemOverview>("set_close_to_tray", { enabled }),
+  setOnboardingDone: (done: boolean) => invoke<SystemOverview>("set_onboarding_done", { done }),
+  quit: () => invoke<void>("quit_app"),
   listPendingPrompts: () => invoke<PendingAppPrompt[]>("list_pending_prompts"),
   resolveAppPrompt: (appId: string, action: RuleAction) =>
     invoke<AppEntry>("resolve_app_prompt", { appId, action }),

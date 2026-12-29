@@ -99,6 +99,9 @@ Gauge enforces per-application firewall rules inside a dedicated, isolated WFP d
 | `list_pending_prompts` | — | `PendingAppPrompt[]` | List unresolved new-app prompts (newest first) |
 | `resolve_app_prompt` | `{ appId, action }` | `AppEntry` | Resolve a prompt with `allow`, `block`, or dismiss (`inherit`) |
 | `reveal_app_in_explorer` | `{ exePath }` | `void` | Open Windows Explorer highlighting the executable |
+| `set_close_to_tray` | `{ enabled }` | `SystemOverview` | Whether the close button hides Gauge in the tray or quits it |
+| `set_onboarding_done` | `{ done }` | `SystemOverview` | Finish first-run setup, or show it again |
+| `quit_app` | — | `void` | Quit Gauge; the WFP session closes and blocking stops |
 | `set_window_theme` | `{ theme }` | `void` | Sync native Windows 11 title bar to `"dark"` or `"light"` |
 | `relaunch_as_admin` | — | `void` | Request Windows UAC elevation (`ShellExecuteW("runas")`) and exit non-elevated instance |
 

@@ -1,6 +1,7 @@
 import { Check } from "lucide-react";
 import { formatBytes, formatShortDate } from "../api";
 import { AppIdentity, NumberField, Roll, Switch, stagger } from "../components/ui";
+import { isOnline } from "../lib/apps";
 import type { AppEntry, DailyUsagePoint, DataBudgetConfig, DataSaverPreset, SystemOverview } from "../types";
 
 const GB = 1024 ** 3;
@@ -42,7 +43,7 @@ export function BudgetView({
   return (
     <div>
       <h1 className="rise mb-6 px-1 text-[44px] leading-none font-medium tracking-[-0.04em]">
-        Data budget
+        Limits
       </h1>
 
       <div className="grid grid-cols-[minmax(0,1.5fr)_minmax(0,1fr)] gap-4">
@@ -51,7 +52,7 @@ export function BudgetView({
         <section className="panel panel-glow rise flex flex-col px-5 pt-2 pb-5" style={stagger(2)}>
           <div className="divide-y divide-line">
             <NumberField
-              label="Daily cap"
+              label="Daily limit"
               unit="GB"
               value={draft.dailyCapGb}
               step={0.5}
@@ -59,7 +60,7 @@ export function BudgetView({
               onChange={(dailyCapGb) => onDraftChange({ ...draft, dailyCapGb })}
             />
             <NumberField
-              label="Monthly cap"
+              label="Monthly limit"
               unit="GB"
               value={draft.monthlyCapGb}
               step={5}
@@ -85,10 +86,10 @@ export function BudgetView({
             <span key={savedNote ? "saved" : "save"} className="swap flex items-center gap-1.5" aria-live="polite">
               {savedNote && !dirty ? (
                 <>
-                  <Check className="h-4 w-4" /> Budget saved
+                  <Check className="h-4 w-4" /> Limits saved
                 </>
               ) : (
-                "Save budget"
+                "Save limits"
               )}
             </span>
           </button>
@@ -102,12 +103,12 @@ export function BudgetView({
           className="w-full justify-between px-5 py-4"
         >
           <span>
-            <span className="block text-[15px] font-medium">Block apps that pass their daily cap</span>
+            <span className="block text-[15px] font-medium">Turn off apps that pass their daily limit</span>
             <span className="block max-w-[68ch] text-[12.5px] text-mute">
-              They stay blocked until midnight or until you override them.
+              They stay offline until midnight or until you turn them back on.
               {overview.engineStage === "preview" &&
                 " Needs Administrator rights to take effect."}{" "}
-              Save the budget to apply.
+              Save to apply.
             </span>
           </span>
         </Switch>
@@ -117,7 +118,7 @@ export function BudgetView({
         <section className="rise pt-9" style={stagger(4)}>
           <h2 className="px-1 text-[20px] font-medium tracking-tight">Data savers</h2>
           <p className="mb-3 px-1 text-[13px] text-mute">
-            Block a whole group of background apps at once. Covers the apps Gauge has seen so far.
+            Turn off a whole group of background apps at once. Covers the apps Gauge has seen so far.
           </p>
           <div className="panel grid grid-cols-2 gap-px overflow-hidden bg-line">
             {presets.map((preset) => {
@@ -142,7 +143,7 @@ export function BudgetView({
                     <span className="mt-1.5 block font-mono text-[11.5px] text-faint">
                       {matches.length === 0
                         ? "None found on this PC"
-                        : `${blocked} of ${matches.length} blocked`}
+                        : `${blocked} of ${matches.length} offline`}
                     </span>
                   </span>
                 </Switch>
@@ -153,17 +154,18 @@ export function BudgetView({
       )}
 
       <section className="rise pt-9" style={stagger(5)}>
-        <h2 className="mb-3 px-1 text-[20px] font-medium tracking-tight">App caps</h2>
+        <h2 className="mb-3 px-1 text-[20px] font-medium tracking-tight">App limits</h2>
         <div className="panel overflow-hidden">
           {cappedApps.length === 0 ? (
             <p className="px-5 py-10 text-center text-mute">
-              No app caps yet. In Applications, click “No limit” on any row to set one.
+              No app limits yet. In Apps, choose “Set limit” on any app.
             </p>
           ) : (
             cappedApps.map((app) => (
               <div key={app.id} className="row flex items-center justify-between gap-4 px-5">
                 <AppIdentity
                   app={app}
+                  online={isOnline(app, overview)}
                   onOpen={onOpenApp}
                   detail={`${formatBytes(app.downloadBytesToday + app.uploadBytesToday)} used today`}
                 />
@@ -172,7 +174,7 @@ export function BudgetView({
                   <button
                     type="button"
                     className="btn btn-sm"
-                    aria-label={`Remove cap for ${app.name}`}
+                    aria-label={`Remove limit for ${app.name}`}
                     onClick={() => onClearAppCap(app.id)}
                   >
                     Remove
@@ -233,7 +235,7 @@ function WeekChart({
             style={{ bottom: `${capPct}%` }}
           >
             <span className="absolute -top-2.5 right-0 rounded bg-surface px-1.5 text-[11px] text-mute">
-              Daily cap
+              Daily limit
             </span>
           </div>
         )}

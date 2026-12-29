@@ -5,10 +5,12 @@ import type { Theme, TrafficSample } from "../App";
 import type { AppEntry, RuleAction } from "../types";
 import { Dialog, SheetHeader } from "./dialog";
 import { Waveform } from "./instruments";
-import { AppIcon, AppTags, RuleSwitch, TickBar, percentOf } from "./ui";
+import { flippedRule, isOnline, isWindowsApp, usedToday, type AccessPolicy } from "../lib/apps";
+import { AppIcon, AppTags, Switch, TickBar, percentOf } from "./ui";
 
 export function AppSheet({
   app,
+  policy,
   open,
   samples,
   theme,
@@ -19,6 +21,7 @@ export function AppSheet({
   onReveal,
 }: {
   app: AppEntry | null;
+  policy: AccessPolicy;
   open: boolean;
   samples: TrafficSample[];
   theme: Theme;
@@ -32,7 +35,8 @@ export function AppSheet({
   const savedCap = app?.dailyCapMb ?? null;
   useEffect(() => setCap(savedCap ? String(savedCap) : ""), [app?.id, savedCap, open]);
 
-  const today = app ? app.downloadBytesToday + app.uploadBytesToday : 0;
+  const today = app ? usedToday(app) : 0;
+  const online = app !== null && isOnline(app, policy);
   const parsedCap = cap.trim() === "" ? null : Number(cap);
   const capValid = parsedCap === null || (Number.isInteger(parsedCap) && parsedCap > 0);
 
@@ -49,17 +53,44 @@ export function AppSheet({
                   {app.isRunning
                     ? `${app.processCount} ${app.processCount === 1 ? "process" : "processes"}`
                     : "Not running"}
-                  <AppTags app={app} />
+                  <AppTags app={app} online={online} />
                 </div>
               </div>
             </div>
           </SheetHeader>
 
-          <div className="px-6">
-            <RuleSwitch app={app} onChange={onRuleChange} large />
+          <div className="divide-y divide-line border-t border-line px-6">
+            <Switch
+              checked={online}
+              onChange={() => onRuleChange(app.id, flippedRule(app, policy))}
+              className="w-full justify-between gap-6 !rounded-none py-4"
+            >
+              <span>
+                <span className="block text-[15px] font-medium">Internet</span>
+                <span className="block text-[12.5px] text-mute">
+                  {isWindowsApp(app)
+                    ? "Part of Windows. Turning this off can break your connection."
+                    : online
+                      ? "This app can connect."
+                      : "This app can't connect."}
+                </span>
+              </span>
+            </Switch>
+            <Switch
+              checked={app.rule === "allow"}
+              onChange={() => onRuleChange(app.id, app.rule === "allow" ? "inherit" : "allow")}
+              className="w-full justify-between gap-6 !rounded-none py-4"
+            >
+              <span>
+                <span className="block text-[15px] font-medium">Always allow</span>
+                <span className="block text-[12.5px] text-mute">
+                  Never stopped by a limit or by strict mode.
+                </span>
+              </span>
+            </Switch>
           </div>
 
-          <section className="mt-6 border-y border-line">
+          <section className="border-y border-line">
             <div className="flex items-baseline justify-between px-6 pt-4">
               <h3 className="text-[13px] text-mute">Last 60 seconds</h3>
               <span className="font-mono text-[12px]">
@@ -97,7 +128,7 @@ export function AppSheet({
             }}
           >
             <label htmlFor="sheet-cap" className="text-[13px] text-mute">
-              Daily cap in MB
+              Daily limit in MB
             </label>
             <div className="mt-2 flex gap-2">
               <input
@@ -111,9 +142,14 @@ export function AppSheet({
                 className="h-9 min-w-0 flex-1 rounded-full border border-line-strong bg-transparent px-4 font-mono text-[13px] outline-none placeholder:text-faint focus:border-ink"
               />
               <button type="submit" className="btn btn-solid" disabled={!capValid || parsedCap === savedCap}>
-                Save cap
+                Save limit
               </button>
             </div>
+            <p className="mt-2 text-[12.5px] text-mute">
+              {policy.budget.autoBlockOnCap
+                ? "The app goes offline at this limit until midnight."
+                : "Gauge warns you at this limit. To stop the app too, turn that on in Limits."}
+            </p>
             {savedCap !== null && (
               <div className="mt-4">
                 <TickBar pct={percentOf(today, savedCap * 1024 * 1024)} />
