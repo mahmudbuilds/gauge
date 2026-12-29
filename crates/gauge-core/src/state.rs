@@ -11,7 +11,7 @@ use crate::model::{
 use crate::presets::{
     BUILTIN_PRESETS, DataSaverPreset, PresetApplyResult, find_preset, matches_preset,
 };
-use crate::scanner::{ScannedApp, normalize_exe_id, scan_running_apps};
+use crate::scanner::{ScannedApp, normalize_exe_id, prettify_app_name, scan_running_apps};
 use crate::storage::{
     GaugeStore, PersistedSettings, format_date_key, format_month_prefix, local_today,
 };
@@ -452,6 +452,13 @@ impl GaugeEngine {
             self.sync_wfp();
         }
 
+        // Also drain any apps dropped by Gauge's Weight-1 `BlockByDefault` WFP catch-all
+        // so blocked unlisted apps raise interactive prompts even at 0 bytes transferred.
+        let wfp_dropped = self.wfp.drain_default_blocked_paths();
+        if !wfp_dropped.is_empty() {
+            self.record_wfp_blocked_paths(&wfp_dropped);
+        }
+
         // Check global daily budget warning threshold (once per day).
         let today_total: u64 = self.today_usage.values().map(|(d, u)| d + u).sum();
         let daily_cap_bytes = (self.budget.daily_cap_gb * 1024.0 * 1024.0 * 1024.0) as u64;
@@ -800,6 +807,66 @@ impl GaugeEngine {
     /// Drains newly queued prompts created since the last call (used by Tauri to emit `gauge:new-app`).
     pub fn take_new_prompts(&mut self) -> Vec<PendingAppPrompt> {
         std::mem::take(&mut self.newly_queued_prompts)
+    }
+
+    /// Queues interactive "New app wants internet" prompts for executables blocked by
+    /// Gauge's Weight-1 `BlockByDefault` WFP filter (zero bytes sent, caught via
+    /// `FwpmNetEventSubscribe1`).
+    pub fn record_wfp_blocked_paths(&mut self, exe_paths: &[String]) {
+        if !self.firewall_enabled || !matches!(self.firewall_mode, FirewallMode::BlockByDefault) {
+            return;
+        }
+
+        let mut newly_discovered = Vec::new();
+        for raw_path in exe_paths {
+            let trimmed = raw_path.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let id = normalize_exe_id(trimmed);
+            if self.rules.contains_key(&id)
+                || self.dismissed_prompts.contains(&id)
+                || self.pending_prompts.contains_key(&id)
+            {
+                continue;
+            }
+
+            let app = if let Some(existing) = self.discovered_apps.get(&id) {
+                existing.clone()
+            } else {
+                let exe_name = std::path::Path::new(trimmed)
+                    .file_name()
+                    .map(|s| s.to_string_lossy().to_string())
+                    .unwrap_or_else(|| "unknown.exe".to_string());
+                let created = ScannedApp {
+                    id: id.clone(),
+                    name: prettify_app_name(&exe_name),
+                    exe_name,
+                    exe_path: trimmed.to_string(),
+                    process_count: 1,
+                };
+                self.discovered_apps.insert(id.clone(), created.clone());
+                newly_discovered.push(created.clone());
+                created
+            };
+
+            let prompt = PendingAppPrompt {
+                app_id: app.id.clone(),
+                name: app.name.clone(),
+                exe_name: app.exe_name.clone(),
+                exe_path: app.exe_path.clone(),
+                first_seen_ms: now_ms(),
+                bytes_observed: 0,
+            };
+            self.pending_prompts.insert(id, prompt.clone());
+            self.newly_queued_prompts.push(prompt);
+        }
+
+        if !newly_discovered.is_empty() {
+            if let Some(store) = self.store.as_mut() {
+                let _ = store.upsert_apps_batch(newly_discovered.iter(), now_ms());
+            }
+        }
     }
 
     /// Resolves a pending new-app prompt by applying `Allow`, `Block`, or dismissing (`Inherit`).
@@ -1479,6 +1546,32 @@ mod tests {
             .resolve_app_prompt(&app.id, RuleAction::Block)
             .expect("resolve prompt");
         assert!(!resolved.effective_allowed);
+        assert!(engine.list_pending_prompts().is_empty());
+    }
+
+    #[test]
+    fn wfp_drop_events_queue_new_app_prompt_in_block_by_default_mode() {
+        let mut engine = GaugeEngine::new_empty();
+        engine.set_firewall_mode(FirewallMode::BlockByDefault);
+
+        // App was never seen by ETW or ProcessScanner yet — WFP blocked its very first packet.
+        let curl_path = r"C:\Windows\System32\curl.exe".to_string();
+        engine.record_wfp_blocked_paths(&[curl_path.clone()]);
+
+        let prompts = engine.take_new_prompts();
+        assert_eq!(prompts.len(), 1);
+        assert_eq!(prompts[0].exe_name, "curl.exe");
+        assert_eq!(prompts[0].bytes_observed, 0);
+
+        // Duplicate drops do not create duplicate prompts.
+        engine.record_wfp_blocked_paths(&[curl_path.clone()]);
+        assert!(engine.take_new_prompts().is_empty());
+
+        // User allows curl -> prompt clears and curl becomes effectively allowed.
+        let allowed = engine
+            .resolve_app_prompt(&prompts[0].app_id, RuleAction::Allow)
+            .expect("allow dropped app");
+        assert!(allowed.effective_allowed);
         assert!(engine.list_pending_prompts().is_empty());
     }
 }
