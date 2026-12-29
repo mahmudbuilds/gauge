@@ -16,16 +16,19 @@ C:\gauge\
 │       ├── model.rs            # Shared structs serialized to/from camelCase JSON
 │       ├── scanner.rs          # Live Windows process discovery (ProcessScanner)
 │       ├── storage.rs          # Bundled SQLite database (%LOCALAPPDATA%\Gauge\gauge.db)
-│       ├── meter.rs            # Real-time Windows ETW kernel network byte counter
-│       ├── wfp.rs              # Crash-safe dynamic Windows Filtering Platform engine
+│       ├── meter.rs            # Real-time Windows ETW byte counter + Win32 GetIfTable2 fallback
+│       ├── wfp.rs              # Crash-safe dynamic WFP engine + FwpmNetEventSubscribe1 drops
 │       ├── presets.rs          # Curated one-click Data Saver presets
 │       ├── icons.rs            # Native Windows .exe icon extractor + PNG cache
+│       ├── speedtest.rs        # Bounded 5-second (max 10 MB) WinHTTP speed test
 │       ├── backup.rs           # Portable JSON backup/restore
 │       └── state.rs            # GaugeEngine state machine + unit tests
 ├── src-tauri/                  # Layer 2: Thin Windows desktop shell (Tauri v2)
 │   ├── tauri.conf.json         # Window size, dark initial theme, bundle metadata
 │   └── src/
 │       ├── lib.rs              # Startup, lock-free 1s background ticker
+│       ├── tray.rs             # Tray icon, hide-on-close & Windows notifications
+│       ├── instance.rs         # Cross-elevation single-instance guard (--wait-for-pid)
 │       └── commands.rs         # #[tauri::command] IPC endpoints called by React
 └── src/                        # Layer 3: React + TypeScript + Tailwind UI (WebView2)
     ├── types.ts                # TypeScript mirrors of Rust model.rs
@@ -37,7 +40,7 @@ C:\gauge\
 ```
 
 **Why this separation pays off:**
-1. **Fast unit tests:** `cargo test -p gauge-core` compiles and runs 26 tests in milliseconds without building WebView2 or opening a window.
+1. **Fast unit tests:** `cargo test --workspace` compiles and runs 30 tests in milliseconds without opening a desktop window.
 2. **Safe testing of OS features:** Policy planning (`compile_firewall_plan`), ETW packet parsing (`parse_kernel_network_event`), SQLite persistence (`open_in_memory`), and icon PNG encoding are all tested in pure Rust without mutating your live Windows firewall.
 3. **Future-proof:** Moving the engine into a Windows Background Service later only requires adding `crates/gauge-service` that imports `gauge-core`.
 
@@ -131,8 +134,8 @@ Run all commands from `C:\gauge`:
 # Load MSVC link.exe + Windows SDK paths into this PowerShell session
 .\scripts\vs-env.ps1
 
-# Run all 26 Rust unit tests (fast feedback loop)
-cargo test -p gauge-core
+# Run all 30 Rust unit tests across both crates
+cargo test --workspace
 
 # Check both Rust crates without linking a full binary
 cargo check --workspace
@@ -140,7 +143,10 @@ cargo check --workspace
 # Type-check and build the React + TypeScript frontend into dist/
 bun run build
 
-# Launch the live Gauge desktop app (Vite HMR + Cargo)
+# Launch Gauge as Administrator (live ETW + live WFP blocking!)
+.\scripts\dev.ps1 -Admin
+
+# Launch in standard user mode (non-elevated)
 .\scripts\dev.ps1
 
 # Launch Gauge from the prebuilt dist/ bundle (no Vite dev server)

@@ -26,11 +26,12 @@ Gauge enforces per-application firewall rules inside a dedicated, isolated WFP d
 | **10** | Per-app rules & cap auto-blocks | `FWPM_CONDITION_ALE_APP_ID` (`FwpmGetAppIdFromFileName0`) | `FWP_ACTION_PERMIT` or `FWP_ACTION_BLOCK` (`FWPM_FILTER_FLAG_CLEAR_ACTION_RIGHT`) |
 | **1** | Strict allowlist catch-all (`BlockByDefault` only) | *(none)* | `FWP_ACTION_BLOCK` (`FWPM_FILTER_FLAG_CLEAR_ACTION_RIGHT`) |
 
-### Atomic Reconciliation
+### Atomic Reconciliation & Drop-Event Prompts
 1. `GaugeEngine::compile_firewall_plan()` compiles the engine state (enabled flag, mode, explicit rules, and daily-cap auto-blocks) into an OS-independent `FirewallPolicyPlan`.
-2. `WfpController::sync(&plan)` wraps filter replacement inside `FwpmTransactionBegin0` → delete prior IDs → add new filters → `FwpmTransactionCommit0` (calling `FwpmTransactionAbort0` on any error).
-3. When `firewall_enabled == false`, or when `AllowByDefault` has zero blocked apps, **zero WFP filters** are installed.
-4. When launched without Administrator privileges, `FwpmEngineOpen0` returns `ERROR_ACCESS_DENIED` and `WfpController` transitions cleanly to `FirewallBackendStatus::ElevationRequired` (`EngineStage::Preview`).
+2. `WfpController::sync(&plan)` wraps filter replacement inside `FwpmTransactionBegin0` → delete prior IDs → add new filters → `FwpmTransactionCommit0` (calling `FwpmTransactionAbort0` on any error), recording the Weight-1 `BlockByDefault` filter IDs.
+3. `DynamicWfpSession::open()` enables `FWPM_ENGINE_COLLECT_NET_EVENTS` and subscribes via `FwpmNetEventSubscribe1`. Whenever a non-loopback `FWPM_NET_EVENT_TYPE_CLASSIFY_DROP` matches one of Gauge's Weight-1 `BlockByDefault` filter IDs, the UTF-16LE `appId` NT device path (`\device\harddiskvolume3\...`) is converted to a DOS drive path via `QueryDosDeviceW` and drained into `GaugeEngine::record_wfp_blocked_paths()` — raising a `"New app wants internet"` prompt even when 0 bytes left the PC.
+4. When `firewall_enabled == false`, or when `AllowByDefault` has zero blocked apps, **zero WFP filters** are installed.
+5. Elevation is verified directly via Win32 `OpenProcessToken` + `GetTokenInformation(TokenElevation)` (`is_process_elevated()`) before opening WFP or ETW, avoiding read-only engine-open or stale-session false positives.
 
 ---
 
@@ -51,15 +52,15 @@ Gauge enforces per-application firewall rules inside a dedicated, isolated WFP d
   - `11` (IPv4 Recv) / `27` (IPv6 Recv) → `TrafficDirection::Download`
 - **Payload Layout:** Both IPv4 (`TypeGroup1`) and IPv6 (`TypeGroup2`) MOF structures store `PID: u32` at bytes `0..4` and `size: u32` at bytes `4..8` (falling back to `EventHeader.ProcessId` if payload PID is `0`).
 - **PID Resolution:** Cached per tick via `OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION)` + `QueryFullProcessImageNameW` (PID `4` maps to `"Windows System"`). The PID cache clears every 60 seconds to prevent stale attribution from recycled PIDs.
-- **Non-Elevated Fallback:** On `ERROR_ACCESS_DENIED`, `NetworkMeter` falls back to `sysinfo::Networks` (skipping loopback interfaces) to report live PC-wide throughput while setting `MeteringStatus::ElevationRequired`.
+- **Non-Elevated Fallback (`GetIfTable2`):** When `!is_process_elevated()` (or if the ETW consumer thread stops), `NetworkMeter` queries Windows IP Helper `GetIfTable2` directly, summing `InOctets` and `OutOctets` across active non-loopback, non-filter hardware interfaces (`IfOperStatusUp`, `FilterInterface == 0`) so live PC-wide speeds work accurately even with VPN/antivirus NDIS filter drivers installed.
 
 ---
 
 ## 3. Local SQLite Storage (`crates/gauge-core/src/storage.rs`)
 
-- **Path:** `%LOCALAPPDATA%\Gauge\gauge.db` (bundled SQLite via `rusqlite`, `PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;`).
+- **Path:** `%LOCALAPPDATA%\app.gauge.desktop\gauge.db` (or `$GAUGE_DATA_DIR\gauge.db` in debug builds; bundled SQLite via `rusqlite`, `PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;`).
 - **Tables:**
-  - `settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)` — `firewall_enabled`, `firewall_mode`, `prompt_new_apps`, `monthly_cap_gb`, `daily_cap_gb`, `warn_at_percent`, `auto_block_on_cap`.
+  - `settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)` — `firewall_enabled`, `firewall_mode`, `prompt_new_apps`, `close_to_tray`, `onboarding_done`, `tray_hint_shown`, `monthly_cap_gb`, `daily_cap_gb`, `warn_at_percent`, `auto_block_on_cap`.
   - `apps (id TEXT PRIMARY KEY, name, exe_name, exe_path, rule, daily_cap_mb, last_seen_ms)` — normalized lowercase full `.exe` path is the primary key.
   - `daily_usage (date TEXT, app_id TEXT, download_bytes INTEGER, upload_bytes INTEGER, PRIMARY KEY (date, app_id))` — indexed on `date` (`YYYY-MM-DD`).
 - **Midnight Rollover:** On each traffic tick, `GaugeEngine` compares `local_today()` against `current_date`. On date change, today's counters and daily alert flags reset cleanly, `month_bytes_before_today` updates, and any auto-blocked daily-cap filters are cleared via `sync_wfp()`.
@@ -102,12 +103,15 @@ Gauge enforces per-application firewall rules inside a dedicated, isolated WFP d
 | `set_close_to_tray` | `{ enabled }` | `SystemOverview` | Whether the close button hides Gauge in the tray or quits it |
 | `set_onboarding_done` | `{ done }` | `SystemOverview` | Finish first-run setup, or show it again |
 | `quit_app` | — | `void` | Quit Gauge; the WFP session closes and blocking stops |
+| `start_speed_test` | `{ durationSecs? }` | `void` | Start a bounded 5-second (max 10 MB) WinHTTP download test |
+| `cancel_speed_test` | — | `void` | Cancel an active speed test immediately |
 | `set_window_theme` | `{ theme }` | `void` | Sync native Windows 11 title bar to `"dark"` or `"light"` |
-| `relaunch_as_admin` | — | `void` | Request Windows UAC elevation (`ShellExecuteW("runas")`) and exit non-elevated instance |
+| `relaunch_as_admin` | — | `void` | Request Windows UAC elevation (`ShellExecuteW("runas")`, passing `--wait-for-pid`) and exit non-elevated instance |
 
 ### Push Events (`listen`)
 
 | Event | Payload | Frequency |
 |---|---|---|
-| `gauge:tick` | `TrafficTick` (`{ overview, apps }`) | Every 1 second |
-| `gauge:new-app` | `PendingAppPrompt` | Emitted once when an unlisted app begins network activity while prompting is active |
+| `gauge:tick` | `TrafficTick` (`{ overview, apps }`) | Every 1 second while window is visible (paused while hidden in tray) |
+| `gauge:new-app` | `PendingAppPrompt` | Emitted once when an unlisted app sends traffic (ETW) or is dropped by `BlockByDefault` (WFP) |
+| `gauge:speedtest` | `SpeedTestProgress` | Every ~200 ms during a 5-second speed test, plus final completion event |

@@ -14,11 +14,12 @@ Gauge is built as a clean, reliable replacement for `simplewall` — combining p
 - **Loopback & Self-Safety Built In:** Loopback traffic (`127.0.0.1` / `::1`) is always permitted at top priority so local dev servers and desktop IPC never break, and a two-step **Emergency reset** in Settings wipes all rules and restores open access immediately.
 - **One-Click Data Saver Presets:** Pause common background bandwidth burners in one click — **Windows Telemetry**, **Background Auto-Updaters**, **Cloud Sync & Store**, and **Game Launchers** — with undo support.
 - **One switch per app:** Every app has a single internet on/off switch. **Always allow** and daily limits are in the app's details, and Windows' own processes are listed separately.
-- **Interactive New-App Prompts:** Optionally get prompted whenever an executable without an explicit rule starts using the network (`Allow`, `Block`, or dismiss).
+- **Interactive New-App Prompts:** Get prompted whenever an unlisted executable tries to reach the internet — via live ETW traffic AND via **WFP drop events** (`FwpmNetEventSubscribe1`) in `Block by default` mode, so blocked apps raise a prompt even at 0 bytes transferred.
+- **5-Second Data-Saving Speed Test:** Built-in WinHTTP download test hard-capped at **5 seconds** (or **10 MB**, whichever hits first) with instant cancel so you can check your line speed without burning metered data.
 
 ### Data Metering & Budgets
 - **Live Per-App Traffic via Windows ETW:** Uses a dedicated Windows kernel network trace (`GaugeNetworkMonitor`) to measure TCP and UDP send/receive bytes per executable without colliding with Resource Monitor and without installing a custom kernel driver.
-- **Automatic Non-Elevated Fallback:** Launching without Administrator rights still shows live PC-wide throughput via network adapter counters and offers a one-click **Run as Administrator** button to activate per-app ETW and live WFP filtering.
+- **Automatic Non-Elevated Fallback:** Launching without Administrator rights still shows live PC-wide throughput via direct Win32 `GetIfTable2` adapter counters (resilient to VPN/antivirus filter drivers) and shows a one-click **Run as Administrator** banner to activate per-app ETW and live WFP filtering.
 - **Daily & Monthly Budgets + Per-App Caps:** Track today's usage, monthly totals, and a 7-day history chart. Set individual daily MB caps per app and optionally **auto-block** apps that cross their cap until midnight.
 - **Local SQLite Persistence:** Rules, budgets, and historical daily totals are stored locally in `%LOCALAPPDATA%\Gauge\gauge.db` (WAL mode) with automatic midnight rollover.
 
@@ -95,12 +96,13 @@ gauge/
 │           ├── model.rs            # Serde JSON models shared with TypeScript
 │           ├── scanner.rs          # Reusable ProcessScanner grouped by normalized .exe path
 │           ├── storage.rs          # Bundled SQLite store (%LOCALAPPDATA%\Gauge\gauge.db)
-│           ├── meter.rs            # Windows ETW kernel network meter + adapter fallback
-│           ├── wfp.rs              # Crash-safe dynamic WFP firewall controller
+│           ├── meter.rs            # Windows ETW kernel network meter + Win32 GetIfTable2 fallback
+│           ├── wfp.rs              # Crash-safe dynamic WFP firewall + FwpmNetEventSubscribe1 drops
 │           ├── presets.rs          # Built-in Data Saver presets
 │           ├── icons.rs            # Windows .exe icon extractor (ExtractIconExW -> PNG)
+│           ├── speedtest.rs        # Bounded 5-second (max 10 MB) WinHTTP speed test
 │           ├── backup.rs           # Versioned portable JSON config export/import
-│           └── state.rs            # GaugeEngine state machine, cap enforcement & unit tests
+│           └── state.rs            # GaugeEngine state machine, prompts, caps & unit tests
 ├── src-tauri/                      # Thin Tauri v2 desktop host
 │   ├── tauri.conf.json             # Window settings, dark startup theme & bundle config
 │   └── src/
@@ -117,7 +119,8 @@ gauge/
 │   └── lib/                        # Native window hooks, icon loader, virtual rows, motion
 ├── scripts/
 │   ├── vs-env.ps1                  # Loads MSVC linker & Windows SDK into PowerShell
-│   └── dev.ps1                     # Launches Vite HMR + Cargo directly on Windows
+│   ├── dev.ps1                     # Launches Vite HMR + Cargo directly (-Admin, -Embedded)
+│   └── make-icons.py               # Generates Gauge's custom app & tray icon set
 ├── ARCHITECTURE.md                 # Deep-dive into WFP weights, ETW MOF layout, SQLite & IPC
 ├── LEARNING_GUIDE.md               # Beginner-friendly Rust + Tauri walkthrough
 └── LICENSE                         # MIT License
@@ -129,7 +132,7 @@ gauge/
 
 | Layer | Technologies |
 |---|---|
-| **Core Engine** | Rust (Edition 2024), `windows` (WFP, ETW, GDI, Shell, Threading), `rusqlite` (bundled SQLite), `sysinfo`, `chrono`, `serde`, `serde_json`, `png`, `base64` |
+| **Core Engine** | Rust (Edition 2024), `windows` (WFP, ETW, IpHelper, WinHTTP, GDI, Shell, Security), `rusqlite` (bundled SQLite), `sysinfo`, `chrono`, `serde`, `serde_json`, `png`, `base64` |
 | **Desktop Host** | Tauri v2 (Windows WebView2, native System Tray, `tauri-plugin-opener`, `tauri-plugin-notification`) |
 | **Frontend UI** | React 19, TypeScript, Tailwind CSS v4, Vite, Lucide Icons |
 | **Tooling** | Cargo, Bun |
@@ -158,24 +161,27 @@ bun install
 # 3. Load MSVC linker + Windows SDK paths into this PowerShell session (if link.exe isn't on PATH)
 .\scripts\vs-env.ps1
 
-# 4. Run the Rust unit test suite (26 tests — fast, no desktop window required)
-cargo test -p gauge-core
+# 4. Run the full Rust unit test suite (30 tests — fast, no desktop window required)
+cargo test --workspace
 
-# 5. Launch Gauge in development mode (Vite HMR + Cargo)
-.\scripts\dev.ps1
+# 5. Launch Gauge in development mode as Administrator (live ETW + live WFP blocking!)
+.\scripts\dev.ps1 -Admin
 ```
 
 ### Additional Commands
 
 ```powershell
+# Launch in standard (non-elevated) dev mode
+.\scripts\dev.ps1
+
 # Type-check and build the production frontend bundle into dist/
 bun run build
 
 # Run Gauge purely via Cargo using the prebuilt dist/ bundle (no Vite dev server needed)
 .\scripts\dev.ps1 -Embedded
 
-# Type-check both Rust crates (gauge-core + src-tauri)
-cargo check --workspace
+# Run debug builds against a throwaway SQLite directory
+$env:GAUGE_DATA_DIR = "$env:TEMP\gauge-sandbox"; .\scripts\dev.ps1
 ```
 
 ### Troubleshooting on Windows
